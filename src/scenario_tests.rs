@@ -719,6 +719,52 @@ fn get_move_and_drop_transfer_the_key() {
 }
 
 #[test]
+fn new_characters_receive_distinct_ids_that_survive_reload() {
+    let mut world = TestWorld::new();
+    let (temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    let first = world.player;
+    let (second, _) = add_player(&mut world, "Bob", 0);
+    for (name, id) in [("Alice", first), ("Bob", second)] {
+        let position = world.db.create_entry(name);
+        world.chars.get_mut(id).set_pfilepos(position as i32);
+        world.db.init_char(&mut world.chars, &mut world.texts, id);
+        save_char(
+            &mut world.game.descriptors,
+            &mut world.db,
+            &mut world.chars,
+            &mut world.texts,
+            &mut world.objs,
+            id,
+        );
+    }
+    let ids = (
+        world.chars.get(first).get_idnum(),
+        world.chars.get(second).get_idnum(),
+    );
+    assert!(ids.0 > 0);
+    assert!(ids.1 > ids.0);
+    drop(world.db.player_fl.take());
+    let mut reloaded = DB::new(&mut world.texts);
+    reloaded.player_fl = Some(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&temp.0)
+            .unwrap(),
+    );
+    reloaded.create_entry("Alice");
+    reloaded.create_entry("Bob");
+    for (name, expected) in [("Alice", ids.0), ("Bob", ids.1)] {
+        let mut record = CharFileU::default();
+        assert!(reloaded.load_char(name, &mut record).is_some());
+        let mut player = CharData::default();
+        store_to_char(&mut world.texts, &record, &mut player);
+        assert_eq!(player.get_idnum(), expected);
+    }
+}
+
+#[test]
 fn player_record_survives_save_and_reload() {
     let mut world = TestWorld::new();
     let (temp, file) = TempPlayerFile::new();
@@ -857,6 +903,11 @@ fn truncated_item_record_restores_only_complete_items() {
     run_isolated_rent_test("truncated_item");
 }
 
+#[test]
+fn expected_missing_data_is_quiet_but_real_errors_are_logged() {
+    run_isolated_rent_test("startup_logging");
+}
+
 fn run_isolated_rent_test(mode: &str) {
     use std::process::{Command, Stdio};
     use std::thread;
@@ -993,6 +1044,44 @@ fn isolated_inventory_worker() {
         );
         assert!(world.db.mob_protos.is_empty());
         assert!(world.db.world.is_empty());
+        return;
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("startup_logging") {
+        struct TestLogger(std::sync::Mutex<Vec<String>>);
+        impl log::Log for TestLogger {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                self.0.lock().unwrap().push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static LOGGER: TestLogger = TestLogger(std::sync::Mutex::new(Vec::new()));
+        log::set_logger(&LOGGER).unwrap();
+        log::set_max_level(log::LevelFilter::Error);
+        let mut world = TestWorld::new();
+        let mut descriptor = DescriptorData::default();
+        assert_eq!(descriptor.make_prompt(&world.chars), "");
+        assert!(LOGGER.0.lock().unwrap().is_empty());
+        descriptor.set_state(ConState::ConPlaying);
+        assert_eq!(descriptor.make_prompt(&world.chars), "");
+        assert!(LOGGER
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("make_prompt: no character")));
+        LOGGER.0.lock().unwrap().clear();
+        crate::boards::board_load_board(&mut world.db.boards, &mut world.texts, 0);
+        assert!(LOGGER.0.lock().unwrap().is_empty());
+        fs::write(path.join("etc"), b"not a directory").unwrap();
+        crate::boards::board_load_board(&mut world.db.boards, &mut world.texts, 0);
+        assert!(
+            !LOGGER.0.lock().unwrap().is_empty(),
+            "a board read error should be logged"
+        );
         return;
     }
 

@@ -933,7 +933,9 @@ impl DescriptorData {
 
     fn make_prompt(&mut self, chars: &CharDepot) -> String {
         let Some(character_id) = self.character else {
-            error!("SYSERR: make_prompt: no character");
+            if self.connected == ConPlaying {
+                error!("SYSERR: make_prompt: no character");
+            }
             return "".to_string();
         };
         let mut prompt = "".to_string();

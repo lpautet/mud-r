@@ -827,17 +827,19 @@ pub fn board_save_board(b: &mut BoardSystem, texts: &TextDepot, board_type: usiz
     }
 }
 
-fn board_load_board(b: &mut BoardSystem, texts: &mut TextDepot, board_type: usize) {
+pub(crate) fn board_load_board(b: &mut BoardSystem, texts: &mut TextDepot, board_type: usize) {
     let mut fl;
     match OpenOptions::new()
         .read(true)
         .open(b.boardinfo[board_type].filename)
     {
         Err(err) => {
-            error!(
-                "SYSERR: Error reading board ({}): {}",
-                b.boardinfo[board_type].filename, err
-            );
+            if err.kind() != std::io::ErrorKind::NotFound {
+                error!(
+                    "SYSERR: Error reading board ({}): {}",
+                    b.boardinfo[board_type].filename, err
+                );
+            }
             return;
         }
         Ok(f) => fl = f,
