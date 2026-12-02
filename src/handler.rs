@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: handler.rs                                    Part of CircleMUD *
-*  Usage: internal funcs: moving and finding chars/objs                   *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: handler.rs                                    Part of CircleMUD *
+ *  Usage: internal funcs: moving and finding chars/objs                   *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::borrow::Borrow;
 use std::cmp::{max, min};
@@ -1161,9 +1161,9 @@ impl Game {
 }
 
 /* ***********************************************************************
-* Here follows high-level versions of some earlier routines, ie functions*
-* which incorporate the actual player-data                               *.
-*********************************************************************** */
+ * Here follows high-level versions of some earlier routines, ie functions*
+ * which incorporate the actual player-data                               *.
+ *********************************************************************** */
 pub fn get_player_vis<'a>(
     descs: &DescriptorDepot,
     chars: &'a CharDepot,

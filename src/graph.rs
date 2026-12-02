@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: graph.rs                                      Part of CircleMUD *
-*  Usage: various graph algorithms                                        *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: graph.rs                                      Part of CircleMUD *
+ *  Usage: various graph algorithms                                        *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use log::error;
 
@@ -149,8 +149,8 @@ fn find_first_step(game: &Game, db: &mut DB, src: RoomRnum, target: RoomRnum) ->
 }
 
 /********************************************************
-* Functions and Commands which use the above functions. *
-********************************************************/
+ * Functions and Commands which use the above functions. *
+ ********************************************************/
 
 #[allow(clippy::too_many_arguments)]
 pub fn do_track(

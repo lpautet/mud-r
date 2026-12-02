@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: act.comm.rs                                   Part of CircleMUD *
-*  Usage: Player-level communication commands                             *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: act.comm.rs                                   Part of CircleMUD *
+ *  Usage: Player-level communication commands                             *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use crate::config::{HOLLER_MOVE_COST, LEVEL_CAN_SHOUT, NOPERSON, OK};
 use crate::depot::{CharDepot, CharId, HasId, ObjDepot, TextDepot};
@@ -24,7 +24,8 @@ use crate::structs::{
 };
 use crate::util::can_see_obj;
 use crate::{
-    _clrlevel, an, clr, DescriptorDepot, Game, VictimRef, CCNRM, CCRED, COLOR_LEV, TO_CHAR, TO_NOTVICT, TO_ROOM, TO_SLEEP, TO_VICT
+    _clrlevel, an, clr, DescriptorDepot, Game, VictimRef, CCNRM, CCRED, COLOR_LEV, TO_CHAR,
+    TO_NOTVICT, TO_ROOM, TO_SLEEP, TO_VICT,
 };
 use crate::{act, send_to_char, CharData, DB};
 

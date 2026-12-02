@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: db.rs                                         Part of CircleMUD *
-*  Usage: Loading/saving chars, booting/resetting world, internal funcs   *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: db.rs                                         Part of CircleMUD *
+ *  Usage: Loading/saving chars, booting/resetting world, internal funcs   *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 use std::cmp::{max, min};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -62,9 +62,7 @@ use crate::util::{
     dice, get_line, mud_time_passed, mud_time_to_secs, prune_crlf, rand_number, time_now, touch,
     DisplayMode, SECS_PER_REAL_HOUR,
 };
-use crate::{
-    check_player_special, get_last_tell_mut, send_to_char, DescriptorDepot, Game,
-};
+use crate::{check_player_special, get_last_tell_mut, send_to_char, DescriptorDepot, Game};
 
 const CREDITS_FILE: &str = "./text/credits";
 const NEWS_FILE: &str = "./text/news";
@@ -305,8 +303,8 @@ impl DB {
 }
 
 /*************************************************************************
-*  routines for booting the system                                       *
-*************************************************************************/
+ *  routines for booting the system                                       *
+ *************************************************************************/
 
 /* this is necessary for the autowiz system */
 impl Game {
@@ -3589,12 +3587,7 @@ fn clear_object(obj: &mut ObjData) {
  * (and then never again for that character).
  */
 impl DB {
-    pub(crate) fn init_char(
-        &mut self,
-        chars: &mut CharDepot,
-        texts: &mut TextDepot,
-        chid: CharId,
-    ) {
+    pub(crate) fn init_char(&mut self, chars: &mut CharDepot, texts: &mut TextDepot, chid: CharId) {
         /* *** if this is our first player --- he be God *** */
         if self.player_table.len() == 1 {
             let ch = chars.get_mut(chid);

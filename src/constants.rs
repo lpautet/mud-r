@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: constants.rs                                  Part of CircleMUD *
-*  Usage: Numeric and string contants used by the MUD                     *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: constants.rs                                  Part of CircleMUD *
+ *  Usage: Numeric and string contants used by the MUD                     *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use crate::structs::{ConAppType, DexAppType, DexSkillType, IntAppType, StrAppType, WisAppType};
 

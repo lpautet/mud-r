@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: modify.rs                                     Part of CircleMUD *
-*  Usage: Run-time modification of game variables                         *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: modify.rs                                     Part of CircleMUD *
+ *  Usage: Run-time modification of game variables                         *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 //
 // const char *string_fields[] =
 // {
@@ -54,8 +54,7 @@ use crate::structs::ConState::{ConExdesc, ConMenu, ConPlaying};
 use crate::structs::{LVL_IMMORT, PLR_MAILING, PLR_WRITING};
 use crate::util::DisplayMode;
 use crate::{
-    send_to_char, CharDepot, DescriptorData, DescriptorDepot, Game, DB, PAGE_LENGTH,
-    PAGE_WIDTH,
+    send_to_char, CharDepot, DescriptorData, DescriptorDepot, Game, DB, PAGE_LENGTH, PAGE_WIDTH,
 };
 
 impl DescriptorData {
@@ -356,11 +355,11 @@ Skill being one of the following:\r\n",
 }
 
 /*********************************************************************
-* New Pagination Code
-* Michael Buselli submitted the following code for an enhanced pager
-* for CircleMUD.  All functions below are his.  --JE 8 Mar 96
-*
-*********************************************************************/
+ * New Pagination Code
+ * Michael Buselli submitted the following code for an enhanced pager
+ * for CircleMUD.  All functions below are his.  --JE 8 Mar 96
+ *
+ *********************************************************************/
 
 /* Traverse down the string until the beginning of the next page has been
  * reached.  Return NULL if this is the last page of the string.

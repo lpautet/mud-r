@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: act.social.rs                                 Part of CircleMUD *
-*  Usage: Functions to handle socials                                     *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: act.social.rs                                 Part of CircleMUD *
+ *  Usage: Functions to handle socials                                     *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader};

@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: interpreter.rs                                Part of CircleMUD *
-*  Usage: parse user commands, search for specials, call ACMD functions   *
-*                                                                         *
-*  All rights RESERVED.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: interpreter.rs                                Part of CircleMUD *
+ *  Usage: parse user commands, search for specials, call ACMD functions   *
+ *                                                                         *
+ *  All rights RESERVED.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::max;
 use std::collections::LinkedList;
@@ -77,8 +77,8 @@ use crate::structs::{
 };
 use crate::util::DisplayMode;
 use crate::{
-    _clrlevel, act, clr, save_char, send_to_char, write_to_q, Game, CCNRM, CCRED, DB,
-    PLR_DELETED, TO_ROOM,
+    _clrlevel, act, clr, save_char, send_to_char, write_to_q, Game, CCNRM, CCRED, DB, PLR_DELETED,
+    TO_ROOM,
 };
 
 /*
@@ -3400,8 +3400,8 @@ pub fn special(
 }
 
 /* *************************************************************************
-*  Stuff for controlling the non-playing sockets (get name, pwd etc)       *
-************************************************************************* */
+ *  Stuff for controlling the non-playing sockets (get name, pwd etc)       *
+ ************************************************************************* */
 
 // /* This function needs to die. */
 fn _parse_name(arg: &str) -> Option<&str> {

@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: act.wizard.c                                  Part of CircleMUD *
-*  Usage: Player-level god commands and other goodies                     *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: act.wizard.c                                  Part of CircleMUD *
+ *  Usage: Player-level god commands and other goodies                     *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::{max, min};
 use std::os::unix::fs::FileExt;
@@ -65,7 +65,7 @@ use crate::{
 };
 use crate::{
     act, char_to_store, save_char, send_to_char, send_to_room, vnum_mobile, vnum_object, ObjData,
-     VictimRef,
+    VictimRef,
 };
 use chrono::offset::LocalResult;
 use chrono::{TimeZone, Utc};
