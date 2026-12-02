@@ -3003,7 +3003,7 @@ impl DB {
     fn get_ptable_by_name(&self, name: &str) -> Option<usize> {
         self.player_table
             .iter()
-            .position(|pie| pie.name.as_ref() == name)
+            .position(|pie| pie.name.eq_ignore_ascii_case(name))
     }
 
     /* Load a char, TRUE if loaded, FALSE if not */
@@ -3610,10 +3610,14 @@ impl DB {
         let ch = chars.get(chid);
         let i = self.get_ptable_by_name(ch.get_name().as_ref());
         if let Some(i) = i {
-            let top_n = self.player_table.len();
-            self.player_table[i].id = top_n as i64; //*self.top_idnum.borrow() as i64;
+            self.top_idnum = self
+                .top_idnum
+                .checked_add(1)
+                .expect("player ID space exhausted");
+            let id = i64::from(self.top_idnum);
+            self.player_table[i].id = id;
             let ch = chars.get_mut(chid);
-            ch.set_idnum(top_n as i64); /*self.top_idnum.borrow()*/
+            ch.set_idnum(id);
         } else {
             error!(
                 "SYSERR: init_char: Character '{}' not found in player table.",
@@ -4246,5 +4250,26 @@ impl ObjData {
             })
         }
         ret
+    }
+}
+
+#[cfg(test)]
+mod player_id_tests {
+    use super::*;
+
+    #[test]
+    fn new_id_follows_highest_existing_id_not_record_count() {
+        let mut texts = TextDepot::default();
+        let mut db = DB::new(&mut texts);
+        db.top_idnum = 41;
+        db.create_entry("Alice");
+        let position = db.create_entry("Bob");
+        let mut chars = CharDepot::default();
+        let mut player = CharData::default();
+        player.player.name = Rc::from("Bob");
+        let id = chars.push(player);
+        db.init_char(&mut chars, &mut texts, id);
+        assert_eq!(chars.get(id).get_idnum(), 42);
+        assert_eq!(db.player_table[position].id, 42);
     }
 }
