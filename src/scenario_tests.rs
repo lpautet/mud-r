@@ -98,8 +98,10 @@ impl TestWorld {
         };
         let descriptor = game.descriptors.push(DescriptorData::default());
         let mut chars = CharDepot::default();
-        let mut player = CharData::default();
-        player.nr = -1;
+        let mut player = CharData {
+            nr: -1,
+            ..CharData::default()
+        };
         player.player.name = Rc::from("Alice");
         player.player.description = texts.add_text("A test adventurer.".into());
         player.player.time.logon = util::time_now();
@@ -123,11 +125,13 @@ impl TestWorld {
         npc.set_pos(Position::Standing);
         let npc = chars.push(npc);
         db.char_to_room(&mut chars, &objs, npc, 0);
-        let mut key = ObjData::default();
-        key.item_number = -1;
-        key.name = Rc::from("brass key");
-        key.short_description = Rc::from("a brass key");
-        key.description = Rc::from("A brass key lies here.");
+        let mut key = ObjData {
+            item_number: -1,
+            name: Rc::from("brass key"),
+            short_description: Rc::from("a brass key"),
+            description: Rc::from("A brass key lies here."),
+            ..ObjData::default()
+        };
         key.obj_flags.type_flag = ItemType::Key;
         key.obj_flags.wear_flags = WearFlags::TAKE;
         key.obj_flags.weight = 1;
@@ -361,6 +365,11 @@ fn identical_inventory_items_keep_distinct_saved_properties() {
 }
 
 #[test]
+fn database_cleanup_handles_mobile_prototype_effects() {
+    run_isolated_rent_test("cleanup_effects");
+}
+
+#[test]
 fn missing_rent_file_leaves_player_unchanged() {
     run_isolated_rent_test("missing");
 }
@@ -432,12 +441,14 @@ fn run_isolated_rent_test(mode: &str) {
 
 fn register_rent_prototypes(world: &mut TestWorld) -> ObjId {
     use crate::db::LoadType;
-    let mut key = ObjData::default();
-    key.item_number = 0;
-    key.in_room = NOWHERE;
-    key.name = Rc::from("brass key");
-    key.short_description = Rc::from("a brass key");
-    key.description = Rc::from("A brass key lies here.");
+    let mut key = ObjData {
+        item_number: 0,
+        in_room: NOWHERE,
+        name: Rc::from("brass key"),
+        short_description: Rc::from("a brass key"),
+        description: Rc::from("A brass key lies here."),
+        ..ObjData::default()
+    };
     key.obj_flags.type_flag = ItemType::Key;
     key.obj_flags.wear_flags = WearFlags::TAKE;
     key.obj_flags.weight = 1;
@@ -449,12 +460,14 @@ fn register_rent_prototypes(world: &mut TestWorld) -> ObjId {
     });
     world.db.obj_proto.push(key);
 
-    let mut ring = ObjData::default();
-    ring.item_number = 1;
-    ring.in_room = NOWHERE;
-    ring.name = Rc::from("silver ring");
-    ring.short_description = Rc::from("a silver ring");
-    ring.description = Rc::from("A silver ring lies here.");
+    let mut ring = ObjData {
+        item_number: 1,
+        in_room: NOWHERE,
+        name: Rc::from("silver ring"),
+        short_description: Rc::from("a silver ring"),
+        description: Rc::from("A silver ring lies here."),
+        ..ObjData::default()
+    };
     ring.obj_flags.type_flag = ItemType::Other;
     ring.obj_flags.wear_flags = WearFlags::TAKE | WearFlags::FINGER;
     ring.obj_flags.weight = 1;
@@ -488,6 +501,27 @@ fn isolated_inventory_worker() {
         fs::read(path.join(".mud-r-rent-test")).unwrap(),
         b"isolated fixture"
     );
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("cleanup_effects") {
+        let mut world = TestWorld::new();
+        let mut prototype = CharData::default();
+        prototype.affected.push(AffectedType {
+            _type: 1,
+            duration: 1,
+            modifier: 0,
+            location: ApplyType::None,
+            bitvector: AffectFlags::empty(),
+        });
+        world.db.mob_protos.push(prototype);
+        world.db.destroy_db(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.objs,
+        );
+        assert!(world.db.mob_protos.is_empty());
+        assert!(world.db.world.is_empty());
+        return;
+    }
 
     if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("missing") {
         let rent_file = path.join("plrobjs/A-E/alice.objs");
@@ -1098,11 +1132,13 @@ fn isolated_inventory_worker() {
         );
         let with_key = rent_mode.as_deref() == Ok("rented_nested_key");
         fn register_bag(world: &mut TestWorld) {
-            let mut bag = ObjData::default();
-            bag.item_number = 2;
-            bag.in_room = NOWHERE;
-            bag.name = Rc::from("canvas bag");
-            bag.short_description = Rc::from("a canvas bag");
+            let mut bag = ObjData {
+                item_number: 2,
+                in_room: NOWHERE,
+                name: Rc::from("canvas bag"),
+                short_description: Rc::from("a canvas bag"),
+                ..ObjData::default()
+            };
             bag.obj_flags.type_flag = ItemType::Container;
             bag.obj_flags.wear_flags = WearFlags::TAKE;
             bag.obj_flags.weight = 1;
@@ -1115,11 +1151,13 @@ fn isolated_inventory_worker() {
             world.db.obj_proto.push(bag);
         }
         fn register_pouch(world: &mut TestWorld) {
-            let mut pouch = ObjData::default();
-            pouch.item_number = 3;
-            pouch.in_room = NOWHERE;
-            pouch.name = Rc::from("leather pouch");
-            pouch.short_description = Rc::from("a leather pouch");
+            let mut pouch = ObjData {
+                item_number: 3,
+                in_room: NOWHERE,
+                name: Rc::from("leather pouch"),
+                short_description: Rc::from("a leather pouch"),
+                ..ObjData::default()
+            };
             pouch.obj_flags.type_flag = ItemType::Container;
             pouch.obj_flags.wear_flags = WearFlags::TAKE;
             pouch.obj_flags.weight = 1;
@@ -1238,11 +1276,13 @@ fn isolated_inventory_worker() {
         // its membership after a crash save and reload.
         let mut before = TestWorld::new();
         register_rent_prototypes(&mut before);
-        let mut bag = ObjData::default();
-        bag.item_number = 2;
-        bag.in_room = NOWHERE;
-        bag.name = Rc::from("canvas bag");
-        bag.short_description = Rc::from("a canvas bag");
+        let mut bag = ObjData {
+            item_number: 2,
+            in_room: NOWHERE,
+            name: Rc::from("canvas bag"),
+            short_description: Rc::from("a canvas bag"),
+            ..ObjData::default()
+        };
         bag.obj_flags.type_flag = ItemType::Container;
         bag.obj_flags.wear_flags = WearFlags::TAKE | WearFlags::HOLD;
         bag.obj_flags.weight = 1;
@@ -1355,11 +1395,13 @@ fn isolated_inventory_worker() {
             func: None,
         });
         // Recreate the bag prototype for the fresh database.
-        let mut proto = ObjData::default();
-        proto.item_number = 2;
-        proto.in_room = NOWHERE;
-        proto.name = Rc::from("canvas bag");
-        proto.short_description = Rc::from("a canvas bag");
+        let mut proto = ObjData {
+            item_number: 2,
+            in_room: NOWHERE,
+            name: Rc::from("canvas bag"),
+            short_description: Rc::from("a canvas bag"),
+            ..ObjData::default()
+        };
         proto.obj_flags.type_flag = ItemType::Container;
         proto.obj_flags.wear_flags = WearFlags::TAKE | WearFlags::HOLD;
         proto.obj_flags.weight = 1;
@@ -1406,11 +1448,13 @@ fn cannot_take_an_object_without_take_flag() {
 #[test]
 fn container_commands_respect_closed_state_and_transfer_contents() {
     let mut world = TestWorld::new();
-    let mut bag = ObjData::default();
-    bag.item_number = -1;
-    bag.name = Rc::from("canvas bag");
-    bag.short_description = Rc::from("a canvas bag");
-    bag.description = Rc::from("A canvas bag lies here.");
+    let mut bag = ObjData {
+        item_number: -1,
+        name: Rc::from("canvas bag"),
+        short_description: Rc::from("a canvas bag"),
+        description: Rc::from("A canvas bag lies here."),
+        ..ObjData::default()
+    };
     bag.obj_flags.type_flag = ItemType::Container;
     bag.obj_flags.wear_flags = WearFlags::TAKE;
     bag.obj_flags.weight = 1;

@@ -2819,8 +2819,7 @@ pub fn do_commands(
     /* cmd_num starts at 1, not 0, to remove 'RESERVED' */
     let mut no = 1;
     let vict_level = vict.get_level();
-    for cmd_num in 1..CMD_INFO.len() {
-        let i: usize = db.cmd_sort_info[cmd_num];
+    for &i in db.cmd_sort_info.iter().take(CMD_INFO.len()).skip(1) {
         if vict_level < CMD_INFO[i].minimum_level {
             continue;
         }
@@ -2829,8 +2828,8 @@ pub fn do_commands(
         }
         if !wizhelp
             && socials
-                != (CMD_INFO[i].command_pointer as usize == do_action as usize
-                    || CMD_INFO[i].command_pointer as usize == do_insult as usize)
+                != (CMD_INFO[i].command_pointer as usize == do_action as *const () as usize
+                    || CMD_INFO[i].command_pointer as usize == do_insult as *const () as usize)
         {
             continue;
         }

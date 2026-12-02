@@ -573,7 +573,7 @@ pub fn spell_locate_object(
             ch,
             format!(
                 "{}{}",
-                &objs.get(i).short_description[0..0].to_uppercase(),
+                objs.get(i).short_description[0..0].to_uppercase(),
                 &objs.get(i).short_description[1..]
             )
             .as_str(),
@@ -995,8 +995,8 @@ pub fn spell_enchant_weapon(
     }
 
     /* Make sure no other affections. */
-    for i in 0..MAX_OBJ_AFFECT as usize {
-        if obj.affected[i].location != ApplyType::None {
+    for affect in &obj.affected {
+        if affect.location != ApplyType::None {
             return;
         }
     }

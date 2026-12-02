@@ -114,7 +114,7 @@ pub const ATTACK_HIT_TEXT: [AttackHitType; 15] = [
 
 macro_rules! is_weapon {
     ($type:expr) => {
-        (TYPE_HIT..TYPE_SUFFERING).contains(($type))
+        (TYPE_HIT..TYPE_SUFFERING).contains($type)
     };
 }
 
@@ -759,25 +759,25 @@ pub fn dam_message(
 
     w_type -= TYPE_HIT; /* Change to base of table with text */
     let w_type = w_type as usize;
-    let msgnum;
-    if dam == 0 {
-        msgnum = 0;
+
+    let msgnum = if dam == 0 {
+        0
     } else if dam <= 2 {
-        msgnum = 1;
+        1
     } else if dam <= 4 {
-        msgnum = 2;
+        2
     } else if dam <= 6 {
-        msgnum = 3;
+        3
     } else if dam <= 10 {
-        msgnum = 4;
+        4
     } else if dam <= 14 {
-        msgnum = 5;
+        5
     } else if dam <= 19 {
-        msgnum = 6;
+        6
     } else if dam <= 23 {
-        msgnum = 7;
+        7
     } else {
-        msgnum = 8
+        8
     };
 
     /* damage message to onlookers */

@@ -49,8 +49,14 @@ use crate::{Game, TO_NOTVICT, TO_ROOM, TO_VICT};
 
 pub fn sort_spells(db: &mut DB) {
     /* initialize array, avoiding reserved. */
-    for a in 1..(MAX_SKILLS + 1) {
-        db.spell_sort_info[a] = a as i32;
+    for (a, value) in db
+        .spell_sort_info
+        .iter_mut()
+        .enumerate()
+        .take(MAX_SKILLS + 1)
+        .skip(1)
+    {
+        *value = a as i32;
     }
 
     db.spell_sort_info

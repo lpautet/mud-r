@@ -1525,7 +1525,7 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
 
     let ptr = 0usize;
     while let Some(mut nl_pos_val) = nl_pos {
-        tmp.truncate(0);
+        tmp.clear();
         space_left = MAX_INPUT_LENGTH as i128 - 1;
 
         /* The '> 1' reserves room for a '$ => $$' expansion. */
@@ -2267,7 +2267,7 @@ pub fn act(
         return;
     }
     /* ASSUMPTION: at this point we know type must be TO_NOTVICT or TO_ROOM */
-    let char_list;
+
     let ch_in_room = if let Some(c) = ch {
         c.in_room()
     } else {
@@ -2278,14 +2278,14 @@ pub fn act(
     } else {
         NOWHERE
     };
-    if ch_in_room != NOWHERE {
-        char_list = &db.world[ch_in_room as usize].peoples;
+    let char_list = if ch_in_room != NOWHERE {
+        &db.world[ch_in_room as usize].peoples
     } else if obj_in_room != NOWHERE {
-        char_list = &db.world[obj_in_room as usize].peoples;
+        &db.world[obj_in_room as usize].peoples
     } else {
         error!("SYSERR: no valid target to act()!");
         return;
-    }
+    };
 
     for &to_id in char_list {
         let to = chars.get(to_id);

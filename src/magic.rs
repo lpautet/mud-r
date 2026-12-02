@@ -1204,15 +1204,14 @@ pub fn mag_alter_objs(
             }
         }
 
-        SPELL_REMOVE_POISON => {
-            if (objs.get(oid).get_obj_type() == ItemType::Drinkcon)
+        SPELL_REMOVE_POISON
+            if ((objs.get(oid).get_obj_type() == ItemType::Drinkcon)
                 || ((objs.get(oid).get_obj_type() == ItemType::Fountain)
                     || (objs.get(oid).get_obj_type() == ItemType::Food)
-                        && objs.get(oid).get_obj_val(3) != 0)
-            {
-                objs.get_mut(oid).set_obj_val(3, 0);
-                to_char = "$p steams briefly.";
-            }
+                        && objs.get(oid).get_obj_val(3) != 0)) =>
+        {
+            objs.get_mut(oid).set_obj_val(3, 0);
+            to_char = "$p steams briefly.";
         }
         _ => {}
     }

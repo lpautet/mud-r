@@ -50,10 +50,10 @@ use crate::spell_parser::skill_name;
 use crate::structs::ConState::{ConClose, ConDisconnect, ConPlaying};
 use crate::structs::{
     AffectFlags, CharData, CharFileU, Class, ItemType, PrefFlags, RoomFlags, RoomRnum, RoomVnum,
-    ZoneRnum, DRUNK, FULL, LVL_FREEZE, LVL_GOD, LVL_GRGOD, LVL_IMMORT, LVL_IMPL, MAX_OBJ_AFFECT,
-    MAX_SKILLS, NOBODY, NOTHING, NOWHERE, NUM_OF_DIRS, NUM_WEARS, PLR_DELETED, PLR_FROZEN,
-    PLR_INVSTART, PLR_KILLER, PLR_LOADROOM, PLR_MAILING, PLR_NODELETE, PLR_NOSHOUT, PLR_NOTITLE,
-    PLR_NOWIZLIST, PLR_SITEOK, PLR_THIEF, PLR_WRITING, THIRST,
+    ZoneRnum, DRUNK, FULL, LVL_FREEZE, LVL_GOD, LVL_GRGOD, LVL_IMMORT, LVL_IMPL, MAX_SKILLS,
+    NOBODY, NOTHING, NOWHERE, NUM_OF_DIRS, NUM_WEARS, PLR_DELETED, PLR_FROZEN, PLR_INVSTART,
+    PLR_KILLER, PLR_LOADROOM, PLR_MAILING, PLR_NODELETE, PLR_NOSHOUT, PLR_NOTITLE, PLR_NOWIZLIST,
+    PLR_SITEOK, PLR_THIEF, PLR_WRITING, THIRST,
 };
 use crate::util::{
     age, can_see, can_see_obj, ctime, hmhr, pers, sprintbit, sprinttype, time_now, touch,
@@ -814,8 +814,8 @@ fn do_stat_room(
             ch,
             format!("Extra descs:{}", CCCYN!(ch, C_NRM)).as_str(),
         );
-        for idx in 0..rm_ex_descriptions_len {
-            let desc_keyword = &db.world[ch.in_room() as usize].ex_descriptions[idx].keyword;
+        for desc in &db.world[ch.in_room() as usize].ex_descriptions {
+            let desc_keyword = &desc.keyword;
             send_to_char(descs, ch, format!(" {}", desc_keyword).as_str());
             send_to_char(descs, ch, format!("{}\r\n", CCNRM!(ch, C_NRM)).as_str());
         }
@@ -1269,17 +1269,17 @@ fn do_stat_object(
     let mut found = 0;
     send_to_char(descs, ch, "Affections:");
 
-    for i in 0..MAX_OBJ_AFFECT as usize {
-        if obj.affected[i].modifier != 0 {
+    for affect in &obj.affected {
+        if affect.modifier != 0 {
             buf.clear();
-            sprinttype(obj.affected[i].location as i32, &APPLY_TYPES, &mut buf);
+            sprinttype(affect.location as i32, &APPLY_TYPES, &mut buf);
             send_to_char(
                 descs,
                 ch,
                 format!(
                     "{} {} to {}",
                     if found != 0 { "," } else { "" },
-                    obj.affected[i].modifier,
+                    affect.modifier,
                     buf
                 )
                 .as_str(),
@@ -1508,7 +1508,7 @@ Dex: [{}{}{}]  Con: [{}{}{}]  Cha: [{}{}{}]\r\n",
             ch,
             format!(
                 ", Attack type: {}",
-                &ATTACK_HIT_TEXT[k.mob_specials.attack_type as usize].singular
+                ATTACK_HIT_TEXT[k.mob_specials.attack_type as usize].singular
             )
             .as_str(),
         );
@@ -1675,11 +1675,7 @@ Dex: [{}{}{}]  Con: [{}{}{}]  Cha: [{}{}{}]\r\n",
                 send_to_char(
                     descs,
                     ch,
-                    format!(
-                        "{} to {}",
-                        aff.modifier, &APPLY_TYPES[aff.location as usize]
-                    )
-                    .as_str(),
+                    format!("{} to {}", aff.modifier, APPLY_TYPES[aff.location as usize]).as_str(),
                 );
             }
             let bitvector = aff.bitvector;
@@ -2690,7 +2686,7 @@ pub fn do_syslog(
     send_to_char(
         &mut game.descriptors,
         ch,
-        format!("Your syslog is now {}.\r\n", &LOGTYPES[tp]).as_str(),
+        format!("Your syslog is now {}.\r\n", LOGTYPES[tp]).as_str(),
     );
 }
 
@@ -3263,8 +3259,8 @@ pub fn do_wizlock(
     let mut arg = String::new();
     let value;
     one_argument(argument, &mut arg);
-    let when;
-    if !arg.is_empty() {
+
+    let when = if !arg.is_empty() {
         value = arg.parse::<i32>();
         let value = value.unwrap_or(-1);
         if value < 0 || value > ch.get_level() as i32 {
@@ -3272,10 +3268,10 @@ pub fn do_wizlock(
             return;
         }
         db.circle_restrict = value as u8;
-        when = "now";
+        "now"
     } else {
-        when = "currently";
-    }
+        "currently"
+    };
     let ch = chars.get(chid);
     match db.circle_restrict {
         0 => {
@@ -3792,8 +3788,8 @@ pub fn do_zreset(
     } else if arg.starts_with('.') {
         i = db.world[ch.in_room() as usize].zone as usize;
     } else if let Ok(j) = arg.parse::<i32>() {
-        for ii in 0..db.zone_table.len() {
-            if db.zone_table[ii].number == j as i16 {
+        for (ii, zone) in db.zone_table.iter().enumerate() {
+            if zone.number == j as i16 {
                 i = ii;
                 break;
             }

@@ -405,29 +405,17 @@ pub fn do_spec_comm(
 ) {
     let ch = chars.get(chid);
 
-    let action_sing;
-    let action_plur;
-    let action_others;
+    let (action_sing, action_plur, action_others) = match subcmd {
+        SCMD_WHISPER => ("whisper to", "whispers to", "$n whispers something to $N."),
 
-    match subcmd {
-        SCMD_WHISPER => {
-            action_sing = "whisper to";
-            action_plur = "whispers to";
-            action_others = "$n whispers something to $N.";
-        }
+        SCMD_ASK => ("ask", "asks", "$n asks $N a question."),
 
-        SCMD_ASK => {
-            action_sing = "ask";
-            action_plur = "asks";
-            action_others = "$n asks $N a question.";
-        }
-
-        _ => {
-            action_sing = "oops";
-            action_plur = "oopses";
-            action_others = "$n is tongue-tied trying to speak with $N.";
-        }
-    }
+        _ => (
+            "oops",
+            "oopses",
+            "$n is tongue-tied trying to speak with $N.",
+        ),
+    };
 
     let mut argument = argument.to_string();
     let mut buf = String::new();

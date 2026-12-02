@@ -2845,7 +2845,7 @@ pub fn command_interpreter(
             ch,
             "You try, but the mind-numbing cold prevents you...\r\n",
         );
-    } else if cmd.command_pointer as usize == do_nothing as usize {
+    } else if cmd.command_pointer as usize == do_nothing as *const () as usize {
         send_to_char(
             &mut game.descriptors,
             ch,
@@ -3309,7 +3309,7 @@ pub fn find_command(command: &str) -> Option<usize> {
 }
 
 pub fn is_move(cmdnum: usize) -> bool {
-    CMD_INFO[cmdnum].command_pointer as usize == do_move as usize
+    CMD_INFO[cmdnum].command_pointer as usize == do_move as *const () as usize
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4368,8 +4368,7 @@ pub fn nanny(
         ConClose => {}
 
         _ => {
-            let char_name = if desc.character.is_some() {
-                let character_id = desc.character.expect("descriptor with no character !");
+            let char_name = if let Some(character_id) = desc.character {
                 let character = chars.get(character_id);
                 String::from(character.get_name().as_ref())
             } else {

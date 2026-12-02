@@ -771,7 +771,7 @@ pub fn do_get(
                     send_to_char(
                         &mut game.descriptors,
                         ch,
-                        format!("You don't have {} {}.\r\n", an!(&arg2), &arg2).as_str(),
+                        format!("You don't have {} {}.\r\n", an!(&arg2), arg2).as_str(),
                     );
                 }
                 Some(c) if c.get_obj_type() != ItemType::Container => {
@@ -891,7 +891,7 @@ pub fn do_get(
                     send_to_char(
                         &mut game.descriptors,
                         ch,
-                        format!("You can't seem to find any {}s here.\r\n", &arg2).as_str(),
+                        format!("You can't seem to find any {}s here.\r\n", arg2).as_str(),
                     );
                 }
             }

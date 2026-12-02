@@ -127,14 +127,14 @@ pub fn do_action(
             send_to_char(
                 &mut game.descriptors,
                 ch,
-                format!("{}\r\n", &action_not_found).as_str(),
+                format!("{}\r\n", action_not_found).as_str(),
             );
         }
         Some(vict) if vict.id() == chid => {
             send_to_char(
                 &mut game.descriptors,
                 ch,
-                format!("{}\r\n", &action_char_auto).as_str(),
+                format!("{}\r\n", action_char_auto).as_str(),
             );
             act(
                 &mut game.descriptors,
@@ -379,7 +379,7 @@ pub fn boot_social_messages(db: &mut DB) {
     let mut list_top = 0;
     /* count socials & allocate space */
     for cmd_info in CMD_INFO.iter() {
-        if cmd_info.command_pointer as usize == do_action as usize {
+        if cmd_info.command_pointer as usize == do_action as *const () as usize {
             list_top += 1;
         }
     }
@@ -466,7 +466,7 @@ pub fn boot_social_messages(db: &mut DB) {
         }
 
         /* If the command we found isn't do_action, we didn't count it for the CREATE(). */
-        if CMD_INFO[nr as usize].command_pointer as usize != do_action as usize {
+        if CMD_INFO[nr as usize].command_pointer as usize != do_action as *const () as usize {
             error!(
                 "SYSERR: Social '{}' already assigned to a command.",
                 next_soc

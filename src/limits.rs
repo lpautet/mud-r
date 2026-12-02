@@ -402,10 +402,8 @@ pub(crate) fn gain_condition(
         THIRST => {
             send_to_char(descs, ch, "You are thirsty.\r\n");
         }
-        DRUNK => {
-            if intoxicated {
-                send_to_char(descs, ch, "You are now sober.\r\n");
-            }
+        DRUNK if intoxicated => {
+            send_to_char(descs, ch, "You are now sober.\r\n");
         }
         _ => {}
     }

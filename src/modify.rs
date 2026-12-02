@@ -209,15 +209,15 @@ pub fn do_skillset(
 Skill being one of the following:\r\n",
         );
         let mut qend = 0;
-        for i in 0..TOP_SPELL_DEFINE + 1 {
-            if db.spell_info[i].name == UNUSED_SPELLNAME {
+        for spell in db.spell_info.iter().take(TOP_SPELL_DEFINE + 1) {
+            if spell.name == UNUSED_SPELLNAME {
                 /* This is valid. */
                 continue;
             }
             send_to_char(
                 &mut game.descriptors,
                 ch,
-                format!("{:18}", db.spell_info[i].name).as_str(),
+                format!("{:18}", spell.name).as_str(),
             );
             qend += 1;
             if qend % 4 == 3 {
@@ -411,10 +411,7 @@ fn next_page(str: &str) -> Option<&str> {
 fn count_pages(msg: &str) -> i32 {
     let mut msg = msg;
     let mut pages = 1;
-    loop {
-        let Some(r) = next_page(msg) else {
-            break;
-        };
+    while let Some(r) = next_page(msg) {
         msg = r;
         pages += 1;
     }

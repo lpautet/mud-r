@@ -87,7 +87,7 @@ pub fn read_aliases(ch: &mut CharData) {
             if err.kind() != ErrorKind::NotFound {
                 error!(
                     "SYSERR: Couldn't open alias file '{}' for {}. {}",
-                    &xbuf,
+                    xbuf,
                     ch.get_name(),
                     err
                 );

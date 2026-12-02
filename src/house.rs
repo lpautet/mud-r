@@ -844,8 +844,12 @@ pub fn house_can_enter(db: &DB, ch: &CharData, house: RoomVnum) -> bool {
         if ch.get_idnum() == db.house_control[i].owner {
             return true;
         }
-        for j in 0..db.house_control[i].num_of_guests as usize {
-            if ch.get_idnum() == db.house_control[i].guests[j] {
+        for &guest in db.house_control[i]
+            .guests
+            .iter()
+            .take(db.house_control[i].num_of_guests as usize)
+        {
+            if ch.get_idnum() == guest {
                 return true;
             }
         }
@@ -872,9 +876,13 @@ fn house_list_guests(
 
     send_to_char(descs, ch, "  Guests: ");
     let mut num_printed = 0;
-    for j in 0..house_control[i].num_of_guests as usize {
+    for &guest in house_control[i]
+        .guests
+        .iter()
+        .take(house_control[i].num_of_guests as usize)
+    {
         /* Avoid <UNDEF>. -gg 6/21/98 */
-        let Some(temp) = db.get_name_by_id(house_control[i].guests[j]) else {
+        let Some(temp) = db.get_name_by_id(guest) else {
             continue;
         };
         if let Some(c) = temp.chars().next() {
