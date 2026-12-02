@@ -719,11 +719,21 @@ pub fn crash_load(
                 mem::size_of::<ObjFileElem>(),
             );
         }
-        if let Err(err) = fl.read_exact(slice) {
+        // EOF before an item is normal; EOF after its first byte means the
+        // record is truncated and the remaining item cannot be recovered.
+        if let Err(err) = fl.read_exact(&mut slice[..1]) {
             if err.kind() == ErrorKind::UnexpectedEof {
                 break;
             }
-            error!("SYSERR: Reading crash file: Crash_load");
+            error!("SYSERR: Reading crash file {}: {}", filename, err);
+            return 1;
+        }
+        if let Err(err) = fl.read_exact(&mut slice[1..]) {
+            if err.kind() == ErrorKind::UnexpectedEof {
+                error!("SYSERR: Truncated item record in crash file {}", filename);
+                break;
+            }
+            error!("SYSERR: Reading crash file {}: {}", filename, err);
             return 1;
         }
 

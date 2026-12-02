@@ -178,6 +178,53 @@ fn movement_changes_room_and_reports_blocked_exit() {
 }
 
 #[test]
+fn locked_door_requires_key_and_updates_both_sides() {
+    let mut world = TestWorld::new();
+    register_rent_prototypes(&mut world);
+    for (room, direction) in [(0, 0), (1, 2)] {
+        let exit = world.db.world[room].dir_option[direction].as_mut().unwrap();
+        exit.keyword = Rc::from("gate");
+        exit.key = 1000;
+        exit.exit_info = ExitFlags::ISDOOR | ExitFlags::CLOSED | ExitFlags::LOCKED;
+    }
+    let output = world.command("north");
+    assert_eq!(world.chars.get(world.player).in_room(), 0);
+    assert!(!output.is_empty());
+    let output = world.command("unlock gate");
+    assert!(output.contains("proper key"), "{output:?}");
+    for (room, direction) in [(0, 0), (1, 2)] {
+        assert!(world.db.world[room].dir_option[direction]
+            .as_ref()
+            .unwrap()
+            .exit_info
+            .contains(ExitFlags::LOCKED));
+    }
+    world.command("get key");
+    world.command("unlock gate");
+    world.command("open gate");
+    for (room, direction) in [(0, 0), (1, 2)] {
+        let flags = world.db.world[room].dir_option[direction]
+            .as_ref()
+            .unwrap()
+            .exit_info;
+        assert!(!flags.intersects(ExitFlags::CLOSED | ExitFlags::LOCKED));
+    }
+    world.command("north");
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+    world.command("close gate");
+    world.command("lock gate");
+    for (room, direction) in [(0, 0), (1, 2)] {
+        let flags = world.db.world[room].dir_option[direction]
+            .as_ref()
+            .unwrap()
+            .exit_info;
+        assert!(flags.contains(ExitFlags::CLOSED | ExitFlags::LOCKED));
+    }
+    world.command("south");
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+}
+
+#[test]
 fn get_move_and_drop_transfer_the_key() {
     let mut world = TestWorld::new();
     let output = world.command("get key");
@@ -240,15 +287,95 @@ fn player_record_survives_save_and_reload() {
 /// so changing its working directory cannot affect other tests or player files.
 #[test]
 fn inventory_and_equipment_survive_crash_save_and_reload() {
-    run_isolated_rent_test(false);
+    run_isolated_rent_test("basic");
 }
 
 #[test]
 fn nested_container_survives_crash_save_and_reload() {
-    run_isolated_rent_test(true);
+    run_isolated_rent_test("nested");
 }
 
-fn run_isolated_rent_test(nested: bool) {
+#[test]
+fn paid_rent_restores_items_and_charges_once() {
+    run_isolated_rent_test("rent");
+}
+
+#[test]
+fn return_before_one_day_does_not_charge_rent() {
+    run_isolated_rent_test("short_rent");
+}
+
+#[test]
+fn return_after_one_day_charges_one_day_of_rent() {
+    run_isolated_rent_test("one_day_rent");
+}
+
+#[test]
+fn rent_paid_from_gold_does_not_change_bank_balance() {
+    run_isolated_rent_test("cash_only_rent");
+}
+
+#[test]
+fn exact_rent_balance_restores_items() {
+    run_isolated_rent_test("exact_rent");
+}
+
+#[test]
+fn unpaid_rent_discards_items_without_charging() {
+    run_isolated_rent_test("unpaid");
+}
+
+#[test]
+fn rented_container_and_contents_survive_reload() {
+    run_isolated_rent_test("rented_container");
+}
+
+#[test]
+fn rented_nested_containers_preserve_contents() {
+    run_isolated_rent_test("rented_nested");
+}
+
+#[test]
+fn unrentable_nested_item_is_removed_without_losing_other_items() {
+    run_isolated_rent_test("rented_nested_key");
+}
+
+#[test]
+fn occupied_equipment_slot_moves_restored_item_to_inventory() {
+    run_isolated_rent_test("occupied_slot");
+}
+
+#[test]
+fn item_that_no_longer_fits_is_restored_to_inventory() {
+    run_isolated_rent_test("changed_wear_flags");
+}
+
+#[test]
+fn removed_equipment_prototype_does_not_block_other_items() {
+    run_isolated_rent_test("removed_equipment");
+}
+
+#[test]
+fn identical_inventory_items_keep_distinct_saved_properties() {
+    run_isolated_rent_test("identical_inventory");
+}
+
+#[test]
+fn missing_rent_file_leaves_player_unchanged() {
+    run_isolated_rent_test("missing");
+}
+
+#[test]
+fn truncated_rent_header_preserves_player_and_file() {
+    run_isolated_rent_test("truncated_header");
+}
+
+#[test]
+fn truncated_item_record_restores_only_complete_items() {
+    run_isolated_rent_test("truncated_item");
+}
+
+fn run_isolated_rent_test(mode: &str) {
     use std::process::{Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -276,7 +403,7 @@ fn run_isolated_rent_test(nested: bool) {
             "--nocapture",
         ])
         .env("MUD_R_ISOLATED_RENT_DIR", &temp.0)
-        .env("MUD_R_TEST_NESTED", if nested { "1" } else { "0" })
+        .env("MUD_R_TEST_MODE", mode)
         .current_dir(&temp.0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -348,7 +475,7 @@ fn register_rent_prototypes(world: &mut TestWorld) -> ObjId {
 #[test]
 #[ignore = "invoked only by the isolated parent scenario"]
 fn isolated_inventory_worker() {
-    use crate::objsave::{crash_crashsave, crash_load};
+    use crate::objsave::{crash_crashsave, crash_load, crash_rentsave};
     let path = PathBuf::from(
         std::env::var_os("MUD_R_ISOLATED_RENT_DIR").expect("worker requires an isolated directory"),
     );
@@ -361,6 +488,126 @@ fn isolated_inventory_worker() {
         fs::read(path.join(".mud-r-rent-test")).unwrap(),
         b"isolated fixture"
     );
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("missing") {
+        let rent_file = path.join("plrobjs/A-E/alice.objs");
+        assert!(!rent_file.exists());
+        let mut world = TestWorld::new();
+        register_rent_prototypes(&mut world);
+        world.chars.get_mut(world.player).set_gold(10);
+        world.chars.get_mut(world.player).set_bank_gold(29);
+        assert_eq!(
+            crash_load(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player
+            ),
+            1
+        );
+        let player = world.chars.get(world.player);
+        assert_eq!((player.get_gold(), player.get_bank_gold()), (10, 29));
+        assert!(player.carrying.is_empty());
+        assert!((0..NUM_WEARS).all(|slot| player.get_eq(slot).is_none()));
+        assert_eq!(player.is_carrying_n(), 0);
+        assert_eq!(player.is_carrying_w(), 0);
+        assert!(!rent_file.exists());
+        return;
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("truncated_header") {
+        let rent_file = path.join("plrobjs/A-E/alice.objs");
+        for contents in [&[][..], &[42_u8, 17, 8][..]] {
+            fs::write(&rent_file, contents).expect("write truncated rent header");
+            let mut world = TestWorld::new();
+            let ring = register_rent_prototypes(&mut world);
+            world.command("get key");
+            world.command("get ring");
+            world.command("wear ring");
+            let slot = (0..NUM_WEARS)
+                .find(|&slot| world.chars.get(world.player).get_eq(slot) == Some(ring))
+                .unwrap();
+            world.chars.get_mut(world.player).set_gold(10);
+            world.chars.get_mut(world.player).set_bank_gold(29);
+            assert_eq!(
+                crash_load(
+                    &mut world.game,
+                    &mut world.chars,
+                    &mut world.db,
+                    &mut world.texts,
+                    &mut world.objs,
+                    world.player
+                ),
+                1
+            );
+            let player = world.chars.get(world.player);
+            assert_eq!((player.get_gold(), player.get_bank_gold()), (10, 29));
+            assert_eq!(player.carrying, vec![world.key]);
+            assert_eq!(player.get_eq(slot), Some(ring));
+            assert_eq!(player.is_carrying_n(), 1);
+            assert_eq!(player.is_carrying_w(), 1);
+            assert_eq!(fs::read(&rent_file).unwrap(), contents);
+        }
+        return;
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("identical_inventory") {
+        let mut before = TestWorld::new();
+        let first = register_rent_prototypes(&mut before);
+        assert!(before.command("get ring").contains("You get a silver ring"));
+        let second = before
+            .db
+            .read_object(&mut before.objs, 1, crate::db::LoadType::Real)
+            .unwrap();
+        crate::handler::obj_to_char(
+            before.objs.get_mut(second),
+            before.chars.get_mut(before.player),
+        );
+        before.objs.get_mut(first).set_obj_val(0, 11);
+        before.objs.get_mut(first).set_obj_timer(21);
+        before.objs.get_mut(second).set_obj_val(0, 12);
+        before.objs.get_mut(second).set_obj_timer(22);
+        assert_ne!(first, second);
+        crash_crashsave(
+            &mut before.chars,
+            &mut before.db,
+            &mut before.objs,
+            before.player,
+        );
+        drop(before);
+        let mut after = TestWorld::new();
+        register_rent_prototypes(&mut after);
+        assert_eq!(
+            crash_load(
+                &mut after.game,
+                &mut after.chars,
+                &mut after.db,
+                &mut after.texts,
+                &mut after.objs,
+                after.player
+            ),
+            1
+        );
+        let player = after.chars.get(after.player);
+        assert_eq!(player.carrying.len(), 2);
+        assert_ne!(player.carrying[0], player.carrying[1]);
+        let mut properties: Vec<_> = player
+            .carrying
+            .iter()
+            .map(|&id| {
+                let object = after.objs.get(id);
+                assert_eq!(object.name.as_ref(), "silver ring");
+                assert_eq!(object.carried_by, Some(after.player));
+                (object.get_obj_val(0), object.get_obj_timer())
+            })
+            .collect();
+        properties.sort_unstable();
+        assert_eq!(properties, vec![(11, 21), (12, 22)]);
+        assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (2, 2));
+        return;
+    }
 
     let mut original = TestWorld::new();
     let ring = register_rent_prototypes(&mut original);
@@ -382,6 +629,104 @@ fn isolated_inventory_worker() {
     );
     assert!(path.join("plrobjs/A-E/alice.objs").is_file());
     drop(original);
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("removed_equipment") {
+        let mut world = TestWorld::new();
+        register_rent_prototypes(&mut world);
+        // Keep the index sorted while making the saved ring vnum unavailable.
+        world.db.obj_index[1].vnum = 1002;
+        assert_eq!(
+            crash_load(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player
+            ),
+            1
+        );
+        let player = world.chars.get(world.player);
+        assert!(player.get_eq(worn_slot).is_none());
+        assert_eq!(player.carrying.len(), 1);
+        let key = world.objs.get(player.carrying[0]);
+        assert_eq!(key.name.as_ref(), "brass key");
+        assert_eq!(key.carried_by, Some(world.player));
+        assert_eq!((key.get_obj_val(0), key.get_obj_timer()), (42, 17));
+        assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (1, 1));
+        return;
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("occupied_slot") {
+        let mut world = TestWorld::new();
+        let existing_ring = register_rent_prototypes(&mut world);
+        world.command("get ring");
+        world.command("wear ring");
+        assert_eq!(
+            world.chars.get(world.player).get_eq(worn_slot),
+            Some(existing_ring)
+        );
+        assert_eq!(
+            crash_load(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player
+            ),
+            1
+        );
+        let player = world.chars.get(world.player);
+        assert_eq!(player.get_eq(worn_slot), Some(existing_ring));
+        assert_eq!(player.carrying.len(), 2);
+        let restored_ring = *player
+            .carrying
+            .iter()
+            .find(|&&id| world.objs.get(id).name.as_ref() == "silver ring")
+            .expect("restored ring in inventory");
+        assert_ne!(restored_ring, existing_ring);
+        assert_eq!(world.objs.get(restored_ring).carried_by, Some(world.player));
+        assert!(player
+            .carrying
+            .iter()
+            .any(|&id| world.objs.get(id).name.as_ref() == "brass key"));
+        assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (2, 2));
+        return;
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("changed_wear_flags") {
+        let mut world = TestWorld::new();
+        register_rent_prototypes(&mut world);
+        world.db.obj_proto[1].obj_flags.wear_flags = WearFlags::TAKE;
+        assert_eq!(
+            crash_load(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player
+            ),
+            1
+        );
+        let player = world.chars.get(world.player);
+        assert!(player.get_eq(worn_slot).is_none());
+        assert_eq!(player.carrying.len(), 2);
+        let ring = *player
+            .carrying
+            .iter()
+            .find(|&&id| world.objs.get(id).name.as_ref() == "silver ring")
+            .expect("ring restored to inventory");
+        assert_eq!(world.objs.get(ring).carried_by, Some(world.player));
+        assert!(!world.objs.get(ring).can_wear(WearFlags::FINGER));
+        assert!(player
+            .carrying
+            .iter()
+            .any(|&id| world.objs.get(id).name.as_ref() == "brass key"));
+        assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (2, 2));
+        return;
+    }
 
     let mut restored = TestWorld::new();
     register_rent_prototypes(&mut restored);
@@ -409,7 +754,486 @@ fn isolated_inventory_worker() {
         .expect("ring restored to original slot");
     assert_eq!(restored.objs.get(worn).name.as_ref(), "silver ring");
 
-    if std::env::var("MUD_R_TEST_NESTED").as_deref() == Ok("1") {
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("truncated_item") {
+        struct TestLogger(std::sync::Mutex<Vec<String>>);
+        impl log::Log for TestLogger {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                self.0.lock().unwrap().push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static LOGGER: TestLogger = TestLogger(std::sync::Mutex::new(Vec::new()));
+        log::set_logger(&LOGGER).unwrap();
+        log::set_max_level(log::LevelFilter::Error);
+        let rent_file = path.join("plrobjs/A-E/alice.objs");
+        let header_size = std::mem::size_of::<RentInfo>();
+        let item_size = std::mem::size_of::<ObjFileElem>();
+        let file = OpenOptions::new().write(true).open(&rent_file).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().len(),
+            (header_size + 2 * item_size) as u64
+        );
+        file.set_len((header_size + item_size + item_size / 2) as u64)
+            .unwrap();
+        drop(file);
+        let partial = fs::read(&rent_file).unwrap()[header_size + item_size..].to_vec();
+        let mut after = TestWorld::new();
+        register_rent_prototypes(&mut after);
+        after.chars.get_mut(after.player).set_gold(10);
+        after.chars.get_mut(after.player).set_bank_gold(29);
+        assert_eq!(
+            crash_load(
+                &mut after.game,
+                &mut after.chars,
+                &mut after.db,
+                &mut after.texts,
+                &mut after.objs,
+                after.player
+            ),
+            1
+        );
+        assert!(LOGGER
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("Truncated item record")
+                && message.contains("alice.objs")));
+        let player = after.chars.get(after.player);
+        assert_eq!((player.get_gold(), player.get_bank_gold()), (10, 29));
+        assert!(player.carrying.is_empty());
+        let ring = player
+            .get_eq(worn_slot)
+            .expect("complete ring record restored");
+        assert_eq!(after.objs.get(ring).name.as_ref(), "silver ring");
+        assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (0, 0));
+        assert_eq!(
+            &fs::read(&rent_file).unwrap()[header_size + item_size..],
+            partial
+        );
+        OpenOptions::new()
+            .write(true)
+            .open(&rent_file)
+            .unwrap()
+            .set_len((header_size + item_size) as u64)
+            .unwrap();
+        LOGGER.0.lock().unwrap().clear();
+        let mut clean = TestWorld::new();
+        register_rent_prototypes(&mut clean);
+        assert_eq!(
+            crash_load(
+                &mut clean.game,
+                &mut clean.chars,
+                &mut clean.db,
+                &mut clean.texts,
+                &mut clean.objs,
+                clean.player
+            ),
+            1
+        );
+        assert!(clean.chars.get(clean.player).get_eq(worn_slot).is_some());
+        assert!(!LOGGER
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("Truncated item record")));
+        return;
+    }
+
+    let mode = std::env::var("MUD_R_TEST_MODE");
+    if matches!(
+        mode.as_deref(),
+        Ok("rent" | "exact_rent" | "short_rent" | "one_day_rent" | "cash_only_rent")
+    ) {
+        use std::os::unix::fs::FileExt;
+        let bank = if mode.as_deref() == Ok("exact_rent") {
+            30
+        } else {
+            100
+        };
+        let short_rent = mode.as_deref() == Ok("short_rent");
+        let cash_only = mode.as_deref() == Ok("cash_only_rent");
+        let initial_gold = if cash_only { 50 } else { 10 };
+        let remaining_gold = if short_rent {
+            10
+        } else if cash_only {
+            30
+        } else {
+            0
+        };
+        let remaining_bank = if short_rent || cash_only {
+            bank
+        } else if mode.as_deref() == Ok("one_day_rent") {
+            bank - 10
+        } else {
+            bank - 30
+        };
+        let mut before = TestWorld::new();
+        let ring = register_rent_prototypes(&mut before);
+        before.command("get key");
+        before.command("get ring");
+        before.command("wear ring");
+        let spare = before
+            .db
+            .read_object(&mut before.objs, 1, crate::db::LoadType::Real)
+            .unwrap();
+        crate::handler::obj_to_char(
+            before.objs.get_mut(spare),
+            before.chars.get_mut(before.player),
+        );
+        let slot = (0..NUM_WEARS)
+            .find(|&slot| before.chars.get(before.player).get_eq(slot) == Some(ring))
+            .expect("ring was equipped before renting");
+        before.chars.get_mut(before.player).set_gold(initial_gold);
+        before.chars.get_mut(before.player).set_bank_gold(bank);
+        crash_rentsave(
+            &mut before.chars,
+            &mut before.db,
+            &mut before.objs,
+            before.player,
+            20,
+        );
+        // The child's 30-second timeout keeps the short case safely below a day.
+        let elapsed = if short_rent {
+            crate::util::SECS_PER_REAL_DAY as i64 - 60
+        } else if matches!(mode.as_deref(), Ok("one_day_rent" | "cash_only_rent")) {
+            crate::util::SECS_PER_REAL_DAY as i64 + 10
+        } else {
+            2 * crate::util::SECS_PER_REAL_DAY as i64 + 10
+        };
+        let saved_at = crate::util::time_now() as i64 - elapsed;
+        OpenOptions::new()
+            .write(true)
+            .open(path.join("plrobjs/A-E/alice.objs"))
+            .unwrap()
+            .write_all_at(
+                &saved_at.to_ne_bytes(),
+                std::mem::offset_of!(RentInfo, time) as u64,
+            )
+            .unwrap();
+        let mut after = TestWorld::new();
+        register_rent_prototypes(&mut after);
+        after.chars.get_mut(after.player).set_gold(initial_gold);
+        after.chars.get_mut(after.player).set_bank_gold(bank);
+        let (player_file, file) = TempPlayerFile::new();
+        after.db.player_fl = Some(file);
+        after.chars.get_mut(after.player).pfilepos = 0;
+        assert_eq!(
+            crash_load(
+                &mut after.game,
+                &mut after.chars,
+                &mut after.db,
+                &mut after.texts,
+                &mut after.objs,
+                after.player
+            ),
+            0
+        );
+        let player = after.chars.get(after.player);
+        assert_eq!(
+            (player.get_gold(), player.get_bank_gold()),
+            (remaining_gold, remaining_bank)
+        );
+        assert_eq!(player.carrying.len(), 1);
+        assert_eq!(
+            after.objs.get(player.carrying[0]).name.as_ref(),
+            "silver ring"
+        );
+        assert_eq!(
+            after
+                .objs
+                .get(player.get_eq(slot).expect("restored ring"))
+                .name
+                .as_ref(),
+            "silver ring"
+        );
+
+        // Reload the player record through a fresh database before reconnecting.
+        let mut player_db = DB::new(&mut after.texts);
+        player_db.player_fl = Some(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&player_file.0)
+                .unwrap(),
+        );
+        assert_eq!(player_db.create_entry("Alice"), 0);
+        let mut record = CharFileU::default();
+        assert_eq!(player_db.load_char("alice", &mut record), Some(0));
+        let mut saved_player = CharData::default();
+        store_to_char(&mut after.texts, &record, &mut saved_player);
+        assert_eq!(
+            (saved_player.get_gold(), saved_player.get_bank_gold()),
+            (remaining_gold, remaining_bank)
+        );
+
+        let mut again = TestWorld::new();
+        register_rent_prototypes(&mut again);
+        again
+            .chars
+            .get_mut(again.player)
+            .set_gold(saved_player.get_gold());
+        again
+            .chars
+            .get_mut(again.player)
+            .set_bank_gold(saved_player.get_bank_gold());
+        assert_eq!(
+            crash_load(
+                &mut again.game,
+                &mut again.chars,
+                &mut again.db,
+                &mut again.texts,
+                &mut again.objs,
+                again.player
+            ),
+            1
+        );
+        let player = again.chars.get(again.player);
+        assert_eq!(
+            (player.get_gold(), player.get_bank_gold()),
+            (remaining_gold, remaining_bank)
+        );
+        assert_eq!(player.carrying.len(), 1);
+        assert_eq!(
+            again
+                .objs
+                .get(player.get_eq(slot).expect("ring restored again"))
+                .name
+                .as_ref(),
+            "silver ring"
+        );
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("unpaid") {
+        use std::os::unix::fs::FileExt;
+        let mut before = TestWorld::new();
+        let ring = register_rent_prototypes(&mut before);
+        before.command("get ring");
+        before.command("wear ring");
+        let slot = (0..NUM_WEARS)
+            .find(|&slot| before.chars.get(before.player).get_eq(slot) == Some(ring))
+            .expect("ring was equipped before renting");
+        let spare = before
+            .db
+            .read_object(&mut before.objs, 1, crate::db::LoadType::Real)
+            .unwrap();
+        crate::handler::obj_to_char(
+            before.objs.get_mut(spare),
+            before.chars.get_mut(before.player),
+        );
+        crash_rentsave(
+            &mut before.chars,
+            &mut before.db,
+            &mut before.objs,
+            before.player,
+            20,
+        );
+        let saved_at =
+            crate::util::time_now() as i64 - 2 * crate::util::SECS_PER_REAL_DAY as i64 - 10;
+        OpenOptions::new()
+            .write(true)
+            .open(path.join("plrobjs/A-E/alice.objs"))
+            .unwrap()
+            .write_all_at(
+                &saved_at.to_ne_bytes(),
+                std::mem::offset_of!(RentInfo, time) as u64,
+            )
+            .unwrap();
+
+        let mut after = TestWorld::new();
+        register_rent_prototypes(&mut after);
+        after.chars.get_mut(after.player).set_gold(10);
+        after.chars.get_mut(after.player).set_bank_gold(29);
+        assert_eq!(
+            crash_load(
+                &mut after.game,
+                &mut after.chars,
+                &mut after.db,
+                &mut after.texts,
+                &mut after.objs,
+                after.player
+            ),
+            2
+        );
+        let player = after.chars.get(after.player);
+        assert_eq!((player.get_gold(), player.get_bank_gold()), (10, 29));
+        assert!(player.carrying.is_empty());
+        assert!(player.get_eq(slot).is_none());
+
+        // The discarded equipment must not return on a subsequent load.
+        let mut again = TestWorld::new();
+        register_rent_prototypes(&mut again);
+        again.chars.get_mut(again.player).set_gold(10);
+        again.chars.get_mut(again.player).set_bank_gold(29);
+        assert_eq!(
+            crash_load(
+                &mut again.game,
+                &mut again.chars,
+                &mut again.db,
+                &mut again.texts,
+                &mut again.objs,
+                again.player
+            ),
+            1
+        );
+        let player = again.chars.get(again.player);
+        assert_eq!((player.get_gold(), player.get_bank_gold()), (10, 29));
+        assert!(player.carrying.is_empty());
+        assert!(player.get_eq(slot).is_none());
+    }
+
+    let rent_mode = std::env::var("MUD_R_TEST_MODE");
+    if matches!(
+        rent_mode.as_deref(),
+        Ok("rented_container" | "rented_nested" | "rented_nested_key")
+    ) {
+        use std::os::unix::fs::FileExt;
+        let nested = matches!(
+            rent_mode.as_deref(),
+            Ok("rented_nested" | "rented_nested_key")
+        );
+        let with_key = rent_mode.as_deref() == Ok("rented_nested_key");
+        fn register_bag(world: &mut TestWorld) {
+            let mut bag = ObjData::default();
+            bag.item_number = 2;
+            bag.in_room = NOWHERE;
+            bag.name = Rc::from("canvas bag");
+            bag.short_description = Rc::from("a canvas bag");
+            bag.obj_flags.type_flag = ItemType::Container;
+            bag.obj_flags.wear_flags = WearFlags::TAKE;
+            bag.obj_flags.weight = 1;
+            bag.set_obj_val(0, 20);
+            world.db.obj_index.push(IndexData {
+                vnum: 1002,
+                number: 0,
+                func: None,
+            });
+            world.db.obj_proto.push(bag);
+        }
+        fn register_pouch(world: &mut TestWorld) {
+            let mut pouch = ObjData::default();
+            pouch.item_number = 3;
+            pouch.in_room = NOWHERE;
+            pouch.name = Rc::from("leather pouch");
+            pouch.short_description = Rc::from("a leather pouch");
+            pouch.obj_flags.type_flag = ItemType::Container;
+            pouch.obj_flags.wear_flags = WearFlags::TAKE;
+            pouch.obj_flags.weight = 1;
+            pouch.set_obj_val(0, 10);
+            world.db.obj_index.push(IndexData {
+                vnum: 1003,
+                number: 0,
+                func: None,
+            });
+            world.db.obj_proto.push(pouch);
+        }
+        let mut before = TestWorld::new();
+        let ring = register_rent_prototypes(&mut before);
+        register_bag(&mut before);
+        if nested {
+            register_pouch(&mut before);
+        }
+        let bag = before
+            .db
+            .read_object(&mut before.objs, 2, crate::db::LoadType::Real)
+            .unwrap();
+        before.db.obj_to_room(before.objs.get_mut(bag), 0);
+        before.command("get bag");
+        before.command("get ring");
+        if nested {
+            let pouch = before
+                .db
+                .read_object(&mut before.objs, 3, crate::db::LoadType::Real)
+                .unwrap();
+            before.db.obj_to_room(before.objs.get_mut(pouch), 0);
+            before.command("get pouch");
+            before.command("put ring pouch");
+            if with_key {
+                before.command("get key");
+                before.command("put key pouch");
+                assert!(before.objs.get(pouch).contains.contains(&before.key));
+            }
+            before.command("put pouch bag");
+            assert_eq!(before.objs.get(bag).contains, vec![pouch]);
+            assert!(before.objs.get(pouch).contains.contains(&ring));
+            assert_eq!(
+                before.objs.get(pouch).contains.len(),
+                if with_key { 2 } else { 1 }
+            );
+        } else {
+            before.command("put ring bag");
+            assert_eq!(before.objs.get(bag).contains, vec![ring]);
+        }
+        before.chars.get_mut(before.player).set_gold(30);
+        crash_rentsave(
+            &mut before.chars,
+            &mut before.db,
+            &mut before.objs,
+            before.player,
+            10,
+        );
+        let saved_at =
+            crate::util::time_now() as i64 - 2 * crate::util::SECS_PER_REAL_DAY as i64 - 10;
+        OpenOptions::new()
+            .write(true)
+            .open(path.join("plrobjs/A-E/alice.objs"))
+            .unwrap()
+            .write_all_at(
+                &saved_at.to_ne_bytes(),
+                std::mem::offset_of!(RentInfo, time) as u64,
+            )
+            .unwrap();
+        let mut after = TestWorld::new();
+        register_rent_prototypes(&mut after);
+        register_bag(&mut after);
+        if nested {
+            register_pouch(&mut after);
+        }
+        after.chars.get_mut(after.player).set_gold(30);
+        let (_player_file, file) = TempPlayerFile::new();
+        after.db.player_fl = Some(file);
+        assert_eq!(
+            crash_load(
+                &mut after.game,
+                &mut after.chars,
+                &mut after.db,
+                &mut after.texts,
+                &mut after.objs,
+                after.player
+            ),
+            0
+        );
+        let player = after.chars.get(after.player);
+        assert_eq!(player.get_gold(), 10);
+        assert_eq!(player.carrying.len(), 1);
+        let bag_id = player.carrying[0];
+        let bag = after.objs.get(bag_id);
+        assert_eq!(bag.name.as_ref(), "canvas bag");
+        assert_eq!(bag.contains.len(), 1);
+        let (ring_id, parent, weight) = if nested {
+            let pouch_id = bag.contains[0];
+            let pouch = after.objs.get(pouch_id);
+            assert_eq!(pouch.name.as_ref(), "leather pouch");
+            assert_eq!(pouch.in_obj, Some(bag_id));
+            assert_eq!(pouch.contains.len(), 1);
+            assert_eq!(pouch.get_obj_weight(), 2);
+            (pouch.contains[0], pouch_id, 3)
+        } else {
+            (bag.contains[0], bag_id, 2)
+        };
+        let ring = after.objs.get(ring_id);
+        assert_eq!(ring.name.as_ref(), "silver ring");
+        assert_eq!(ring.in_obj, Some(parent));
+        assert_eq!(bag.get_obj_weight(), weight);
+        assert_eq!(player.is_carrying_n(), 1);
+        assert_eq!(player.is_carrying_w(), weight);
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("nested") {
         // Container persistence is a separate case: preserve both the object and
         // its membership after a crash save and reload.
         let mut before = TestWorld::new();
