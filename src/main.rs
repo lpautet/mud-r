@@ -97,6 +97,9 @@ mod telnet;
 mod util;
 mod weather;
 
+#[cfg(test)]
+mod scenario_tests;
+
 /// CircleMUD server - A classic text-based multiplayer online role-playing game
 #[derive(Parser, Debug)]
 #[command(name = "mudr")]
@@ -1299,7 +1302,7 @@ fn process_output(
             Some(ConnectionType::Telnet(ref mut stream)) => write_to_descriptor(stream, &i),
             Some(ConnectionType::WebSocket(ref mut ws)) => {
                 // Send WebSocket text message
-                match ws.send(Message::Text(String::from_utf8_lossy(&i).to_string())) {
+                match ws.send(Message::Text(String::from_utf8_lossy(&i).to_string().into())) {
                     Ok(_) => Ok(i.len()),
                     Err(_) => Err(Error::other("WebSocket write error")),
                 }
@@ -1316,7 +1319,7 @@ fn process_output(
             Some(ConnectionType::Telnet(ref mut stream)) => write_to_descriptor(stream, &i[2..]),
             Some(ConnectionType::WebSocket(ref mut ws)) => {
                 // Send WebSocket text message (skip the first 2 bytes)
-                match ws.send(Message::Text(String::from_utf8_lossy(&i[2..]).to_string())) {
+                match ws.send(Message::Text(String::from_utf8_lossy(&i[2..]).to_string().into())) {
                     Ok(_) => Ok(i.len() - 2),
                     Err(_) => Err(Error::other("WebSocket write error")),
                 }
@@ -1562,7 +1565,7 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
                     write_to_descriptor(stream, tmp.as_bytes())
                 }
                 Some(ConnectionType::WebSocket(ref mut ws)) => {
-                    match ws.send(Message::Text(tmp.clone())) {
+                    match ws.send(Message::Text(tmp.clone().into())) {
                         Ok(_) => Ok(tmp.len()),
                         Err(_) => Err(Error::other("WebSocket send error")),
                     }
