@@ -534,7 +534,7 @@ pub fn do_exits(
     }
     send_to_char(&mut game.descriptors, ch, "Obvious exits:\r\n");
     let mut len = 0;
-    for (door, dir) in DIRS.iter().enumerate() {
+    for (door, dir) in DIRS.iter().take(crate::structs::NUM_OF_DIRS).enumerate() {
         let ch = chars.get(chid);
         if let Some(exit) = db.exit(ch, door) {
             if exit.to_room == NOWHERE || exit.exit_flagged(ExitFlags::CLOSED) {

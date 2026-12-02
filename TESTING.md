@@ -4,8 +4,11 @@ Run `cargo test --locked -j 1 -- --test-threads=1` from the repository root.
 The small in-memory scenario world exercises commands and player-record persistence
 without starting a network listener or touching `lib` or real player files. Its
 player-file test uses a unique temporary file. Scenarios cover movement, object
-transfers, closed containers, two-sided locked doors, player-record persistence,
-and crash-saving and reloading a carried key and an equipped ring. A paid-rent scenario checks that
+transfers, closed containers, two-sided locked doors, room-local speech between
+multiple players, escaped speech and whisper text, private whispers, gold and item
+transfers including invalid amounts, non-droppable items, carrying limits, and
+player-record persistence. Scenarios also cover crash-saving and reloading a
+carried key and an equipped ring. A paid-rent scenario checks that
 rentable inventory and equipment return, keys are excluded, two days of rent are
 charged across cash and bank funds, including an exact-balance case. The charged
 balance survives a fresh player-record load, and a subsequent item

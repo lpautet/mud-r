@@ -463,6 +463,7 @@ pub fn do_spec_comm(
             if ch.prf_flagged(PrefFlags::NOREPEAT) {
                 send_to_char(&mut game.descriptors, ch, OK);
             } else {
+                delete_doubledollar(&mut buf2);
                 send_to_char(
                     &mut game.descriptors,
                     ch,
