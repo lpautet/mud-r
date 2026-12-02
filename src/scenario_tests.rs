@@ -168,6 +168,479 @@ impl TestWorld {
     }
 }
 
+fn add_player(world: &mut TestWorld, name: &str, room: RoomRnum) -> (CharId, DescriptorId) {
+    let descriptor = world.game.descriptors.push(DescriptorData::default());
+    let mut player = CharData {
+        nr: -1,
+        desc: Some(descriptor),
+        ..CharData::default()
+    };
+    player.player.name = Rc::from(name);
+    player.set_level(10);
+    player.set_pos(Position::Standing);
+    player.set_str(15);
+    player.aff_abils.dex = 15;
+    player.set_max_move(100);
+    player.set_move(100);
+    let player = world.chars.push(player);
+    world.game.descriptors.get_mut(descriptor).character = Some(player);
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, player, room);
+    (player, descriptor)
+}
+
+#[test]
+fn speech_reaches_only_players_in_the_same_room() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    let (_, carol_desc) = add_player(&mut world, "Carol", 1);
+    let output = world.command("say Hello, Bob!");
+    assert!(output.contains("You say, 'Hello, Bob!'"), "{output:?}");
+    let bob_output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(
+        bob_output.contains("Alice says, 'Hello, Bob!'"),
+        "{bob_output:?}"
+    );
+    assert!(world.game.descriptors.get(carol_desc).output.is_empty());
+
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    command_interpreter(
+        &mut world.game,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        bob,
+        "north",
+    );
+    assert_eq!(world.chars.get(bob).in_room(), 1);
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    world.game.descriptors.get_mut(carol_desc).output.clear();
+    let output = world.command("say Is anyone here?");
+    assert!(output.contains("You say, 'Is anyone here?'"), "{output:?}");
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+    assert!(world.game.descriptors.get(carol_desc).output.is_empty());
+
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .output
+        .clear();
+    command_interpreter(
+        &mut world.game,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        bob,
+        "say Hello, Carol!",
+    );
+    let carol_output = String::from_utf8_lossy(&world.game.descriptors.get(carol_desc).output);
+    assert!(
+        carol_output.contains("Bob says, 'Hello, Carol!'"),
+        "{carol_output:?}"
+    );
+    assert!(world
+        .game
+        .descriptors
+        .get(world.descriptor)
+        .output
+        .is_empty());
+}
+
+#[test]
+fn speech_preserves_escaped_dollar_codes_as_text() {
+    let mut world = TestWorld::new();
+    let (_, bob_desc) = add_player(&mut world, "Bob", 0);
+    // Network input processing doubles each dollar before command interpretation.
+    let output = world.command("say price $$5 and code $$n");
+    assert!(
+        output.contains("You say, 'price $5 and code $n'"),
+        "{output:?}"
+    );
+    let bob_output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(
+        bob_output.contains("Alice says, 'price $5 and code $n'"),
+        "{bob_output:?}"
+    );
+}
+
+#[test]
+fn empty_speech_prompts_without_broadcasting() {
+    let mut world = TestWorld::new();
+    let (_, bob_desc) = add_player(&mut world, "Bob", 0);
+    for input in ["say", "say   "] {
+        let output = world.command(input);
+        assert!(output.contains("WHAT do you want to say"), "{output:?}");
+        assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+    }
+}
+
+#[test]
+fn no_repeat_changes_speaker_confirmation_not_delivery() {
+    let mut world = TestWorld::new();
+    let (_, bob_desc) = add_player(&mut world, "Bob", 0);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_prf_flags_bits(PrefFlags::NOREPEAT);
+    let output = world.command("say Hello, Bob!");
+    assert!(output.contains("Okay."), "{output:?}");
+    assert!(!output.contains("Hello, Bob!"), "{output:?}");
+    let bob_output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(
+        bob_output.contains("Alice says, 'Hello, Bob!'"),
+        "{bob_output:?}"
+    );
+}
+
+#[test]
+fn sleeping_player_does_not_receive_ordinary_speech() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bob).set_pos(Position::Sleeping);
+    let output = world.command("say Are you awake?");
+    assert!(output.contains("Are you awake?"), "{output:?}");
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+    world.chars.get_mut(bob).set_pos(Position::Standing);
+    world.command("say Welcome back!");
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(output.contains("Alice says, 'Welcome back!'"), "{output:?}");
+    assert!(!output.contains("Are you awake?"), "{output:?}");
+}
+
+#[test]
+fn whisper_delivers_content_only_to_recipient() {
+    let mut world = TestWorld::new();
+    let (_, bob_desc) = add_player(&mut world, "Bob", 0);
+    let (_, carol_desc) = add_player(&mut world, "Carol", 0);
+    let (_, dave_desc) = add_player(&mut world, "Dave", 1);
+    let output = world.command("whisper bob secret words");
+    assert!(
+        output.contains("You whisper to Bob, 'secret words'"),
+        "{output:?}"
+    );
+    let bob_output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(
+        bob_output.contains("Alice whispers to you, 'secret words'"),
+        "{bob_output:?}"
+    );
+    let carol_output = String::from_utf8_lossy(&world.game.descriptors.get(carol_desc).output);
+    assert!(
+        carol_output.contains("Alice whispers something to Bob"),
+        "{carol_output:?}"
+    );
+    assert!(!carol_output.contains("secret words"));
+    assert!(world.game.descriptors.get(dave_desc).output.is_empty());
+}
+
+#[test]
+fn whisper_preserves_escaped_dollar_codes_for_both_players() {
+    let mut world = TestWorld::new();
+    let (_, bob_desc) = add_player(&mut world, "Bob", 0);
+    // Network input processing doubles dollars before command interpretation.
+    let output = world.command("whisper bob price $$5 and code $$n");
+    assert!(
+        output.contains("You whisper to Bob, 'price $5 and code $n'"),
+        "{output:?}"
+    );
+    let bob_output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(
+        bob_output.contains("Alice whispers to you, 'price $5 and code $n'"),
+        "{bob_output:?}"
+    );
+}
+
+#[test]
+fn whisper_to_absent_or_self_is_rejected_privately() {
+    let mut world = TestWorld::new();
+    let (_, bob_desc) = add_player(&mut world, "Bob", 0);
+    let (_, carol_desc) = add_player(&mut world, "Carol", 1);
+    let output = world.command("whisper carol hidden words");
+    assert!(!output.contains("hidden words"), "{output:?}");
+    assert!(output.contains("No-one by that name here"), "{output:?}");
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+    assert!(world.game.descriptors.get(carol_desc).output.is_empty());
+    let output = world.command("whisper alice another secret");
+    assert!(output.contains("your ear"), "{output:?}");
+    assert!(!output.contains("another secret"), "{output:?}");
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+    assert!(world.game.descriptors.get(carol_desc).output.is_empty());
+}
+
+#[test]
+fn give_transfers_item_only_to_player_in_same_room() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 1);
+    assert!(world.command("get key").contains("You get a brass key"));
+    let output = world.command("give key bob");
+    assert!(!output.is_empty());
+    assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+    assert!(world.chars.get(world.player).carrying.contains(&world.key));
+    assert!(world.chars.get(bob).carrying.is_empty());
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+
+    command_interpreter(
+        &mut world.game,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        bob,
+        "south",
+    );
+    assert_eq!(world.chars.get(bob).in_room(), 0);
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    world.command("give key bob");
+    assert!(!world.chars.get(world.player).carrying.contains(&world.key));
+    assert!(world.chars.get(bob).carrying.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, Some(bob));
+    assert_eq!(
+        (
+            world.chars.get(world.player).is_carrying_n(),
+            world.chars.get(world.player).is_carrying_w()
+        ),
+        (0, 0)
+    );
+    assert_eq!(
+        (
+            world.chars.get(bob).is_carrying_n(),
+            world.chars.get(bob).is_carrying_w()
+        ),
+        (1, 1)
+    );
+    let bob_output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(
+        bob_output.contains("gives you a brass key"),
+        "{bob_output:?}"
+    );
+}
+
+#[test]
+fn give_respects_recipient_item_capacity() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    let capacity = world.chars.get(bob).can_carry_n() as usize;
+    for _ in 0..capacity {
+        let object = world.objs.push(ObjData::default());
+        crate::handler::obj_to_char(world.objs.get_mut(object), world.chars.get_mut(bob));
+    }
+    assert_eq!(world.chars.get(bob).carrying.len(), capacity);
+    world.command("get key");
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    let output = world.command("give key bob");
+    assert!(output.contains("hands full"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).carrying, vec![world.key]);
+    assert_eq!(world.chars.get(bob).carrying.len(), capacity);
+    assert_eq!(world.chars.get(bob).is_carrying_n() as usize, capacity);
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+
+    let removed = world.chars.get(bob).carrying[0];
+    crate::handler::obj_from_char(&mut world.chars, world.objs.get_mut(removed));
+    world.command("give key bob");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(bob));
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert_eq!(world.chars.get(bob).carrying.len(), capacity);
+    assert_eq!(world.chars.get(bob).is_carrying_n() as usize, capacity);
+    assert_eq!(world.chars.get(bob).is_carrying_w(), 1);
+}
+
+#[test]
+fn give_respects_recipient_weight_limit() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    let limit = world.chars.get(bob).can_carry_w() as i32;
+    assert!(limit > 1);
+    let load = world.objs.push(ObjData::default());
+    world.objs.get_mut(load).set_obj_weight(limit);
+    crate::handler::obj_to_char(world.objs.get_mut(load), world.chars.get_mut(bob));
+    world.command("get key");
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    let output = world.command("give key bob");
+    assert!(
+        output.contains("can't carry that much weight"),
+        "{output:?}"
+    );
+    assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).carrying, vec![world.key]);
+    assert_eq!(world.chars.get(bob).carrying, vec![load]);
+    assert_eq!(world.chars.get(bob).is_carrying_w(), limit);
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+
+    crate::handler::obj_from_char(&mut world.chars, world.objs.get_mut(load));
+    world.objs.get_mut(load).set_obj_weight(limit - 1);
+    crate::handler::obj_to_char(world.objs.get_mut(load), world.chars.get_mut(bob));
+    world.command("give key bob");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(bob));
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert!(world.chars.get(bob).carrying.contains(&world.key));
+    assert_eq!(
+        (
+            world.chars.get(bob).is_carrying_n(),
+            world.chars.get(bob).is_carrying_w()
+        ),
+        (2, limit)
+    );
+}
+
+#[test]
+fn cannot_give_non_droppable_item() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    world
+        .objs
+        .get_mut(world.key)
+        .set_obj_extra_bit(ExtraFlags::NODROP);
+    world.command("get key");
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    let output = world.command("give key bob");
+    assert!(output.contains("can't let go"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).carrying, vec![world.key]);
+    assert_eq!(
+        (
+            world.chars.get(world.player).is_carrying_n(),
+            world.chars.get(world.player).is_carrying_w()
+        ),
+        (1, 1)
+    );
+    assert!(world.chars.get(bob).carrying.is_empty());
+    assert_eq!(
+        (
+            world.chars.get(bob).is_carrying_n(),
+            world.chars.get(bob).is_carrying_w()
+        ),
+        (0, 0)
+    );
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+}
+
+#[test]
+fn giving_gold_updates_balances_and_rejects_insufficient_funds() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(world.player).set_gold(25);
+    world.chars.get_mut(bob).set_gold(7);
+    world.command("give 10 coins bob");
+    assert_eq!(
+        (
+            world.chars.get(world.player).get_gold(),
+            world.chars.get(bob).get_gold()
+        ),
+        (15, 17)
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(bob_desc).output);
+    assert!(output.contains("gives you 10 gold coins"), "{output:?}");
+    world.game.descriptors.get_mut(bob_desc).output.clear();
+    let output = world.command("give 16 coins bob");
+    assert!(output.contains("don't have that many coins"), "{output:?}");
+    assert_eq!(
+        (
+            world.chars.get(world.player).get_gold(),
+            world.chars.get(bob).get_gold()
+        ),
+        (15, 17)
+    );
+    assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+}
+
+#[test]
+fn giving_nonpositive_gold_does_not_change_balances() {
+    let mut world = TestWorld::new();
+    let (bob, bob_desc) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(world.player).set_gold(25);
+    world.chars.get_mut(bob).set_gold(7);
+    for amount in [0, -1, -25] {
+        let output = world.command(&format!("give {amount} coins bob"));
+        assert!(
+            output.contains("jolly funny"),
+            "amount {amount}: {output:?}"
+        );
+        assert_eq!(
+            (
+                world.chars.get(world.player).get_gold(),
+                world.chars.get(bob).get_gold()
+            ),
+            (25, 7)
+        );
+        assert!(world.game.descriptors.get(bob_desc).output.is_empty());
+    }
+}
+
+#[test]
+fn exits_lists_open_directions_without_panicking() {
+    let mut world = TestWorld::new();
+    let output = world.command("exits");
+    assert!(output.contains("Obvious exits:"), "{output:?}");
+    assert!(output.contains("north - North room"), "{output:?}");
+    assert!(!output.contains(" None."), "{output:?}");
+    world.db.world[0].dir_option[0]
+        .as_mut()
+        .unwrap()
+        .exit_info
+        .insert(ExitFlags::CLOSED);
+    let output = world.command("exits");
+    assert!(output.contains("None."), "{output:?}");
+    assert!(!output.contains("North room"), "{output:?}");
+}
+
+#[test]
+fn exits_lists_all_six_directions_and_omits_closed_ones() {
+    let mut world = TestWorld::new();
+    for exit in &mut world.db.world[0].dir_option {
+        *exit = Some(exit_to(1));
+    }
+    let output = world.command("exits");
+    for name in ["north", "east", "south", "west", "up", "down"] {
+        assert!(
+            output.contains(&format!("{name} - North room")),
+            "{output:?}"
+        );
+    }
+    world.db.world[0].dir_option[5]
+        .as_mut()
+        .unwrap()
+        .exit_info
+        .insert(ExitFlags::CLOSED);
+    let output = world.command("exits");
+    assert!(!output.contains("down -"), "{output:?}");
+    assert!(output.contains("up - North room"), "{output:?}");
+}
+
+#[test]
+fn blinded_player_cannot_see_exits() {
+    let mut world = TestWorld::new();
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::BLIND);
+    let output = world.command("exits");
+    assert!(output.contains("blind"), "{output:?}");
+    assert!(!output.contains("Obvious exits"), "{output:?}");
+    assert!(!output.contains("North room"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).in_room(), 0);
+}
+
+#[test]
+fn exits_hide_dark_destination_without_infravision() {
+    let mut world = TestWorld::new();
+    world.db.world[1].light = 0;
+    world.db.world[1].room_flags.insert(RoomFlags::DARK);
+    let output = world.command("exits");
+    assert!(output.contains("north - Too dark to tell."), "{output:?}");
+    assert!(!output.contains("North room"), "{output:?}");
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::INFRAVISION);
+    let output = world.command("exits");
+    assert!(output.contains("north - North room"), "{output:?}");
+    assert!(!output.contains("Too dark to tell"), "{output:?}");
+}
+
 #[test]
 fn movement_changes_room_and_reports_blocked_exit() {
     let mut world = TestWorld::new();
