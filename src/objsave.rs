@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: objsave.rs                                    Part of CircleMUD *
-*  Usage: loading/saving player objects for rent and crash-save           *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: objsave.rs                                    Part of CircleMUD *
+ *  Usage: loading/saving player objects for rent and crash-save           *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::max;
 use std::fs::{File, OpenOptions};
@@ -25,7 +25,7 @@ use crate::config::{
     CRASH_FILE_TIMEOUT, FREE_RENT, MAX_OBJ_SAVE, MIN_RENT_COST, RENT_FILE_TIMEOUT,
 };
 use crate::db::{LoadType, DB};
-use crate::handler::{equip_char, invalid_align, obj_from_char, obj_to_char, obj_to_obj};
+use crate::handler::{equip_char, invalid_align, obj_to_char};
 use crate::interpreter::{cmd_is, find_command};
 use crate::structs::ConState::ConPlaying;
 use crate::structs::{
@@ -46,7 +46,6 @@ const RENT_FACTOR: i32 = 1;
 const CRYO_FACTOR: i32 = 4;
 
 pub const LOC_INVENTORY: i32 = 0;
-pub const MAX_BAG_ROWS: i32 = 5;
 
 pub fn obj_from_store(
     db: &mut DB,
@@ -579,9 +578,9 @@ pub fn crash_load(
 
     /* AutoEQ addition. */
     let mut location = 0;
-    let mut j;
-    let mut cont_row: [Vec<ObjId>; MAX_BAG_ROWS as usize] =
-        [vec![], vec![], vec![], vec![], vec![]];
+    // Rust crash files store a container before its contents. Keep the
+    // current ancestor at each depth while reading that order.
+    let mut containers: Vec<Option<ObjId>> = Vec::new();
 
     let mut filename = String::new();
     if !get_filename(&mut filename, FileType::Crash, ch.get_name()) {
@@ -729,132 +728,52 @@ pub fn crash_load(
         }
 
         num_objs += 1;
-        let Some(mut oid) = obj_from_store(db, objs, &object, &mut location) else {
+        let saved_location = object.location as i32;
+        let Some(oid) = obj_from_store(db, objs, &object, &mut location) else {
+            // A missing prototype cannot serve as a parent for later objects.
+            let depth = if saved_location < 0 {
+                (-saved_location) as usize
+            } else {
+                0
+            };
+            containers.truncate(depth);
             continue;
         };
 
-        auto_equip(game, chars, db, objs, chid, oid, location);
-        /*
-         * What to do with a new loaded item:
-         *
-         * If there's a list with location less than 1 below this, then its
-         * container has disappeared from the file so we put the list back into
-         * the character's inventory. (Equipped items are 0 here.)
-         *
-         * If there's a list of contents with location of 1 below this, then we
-         * check if it is a container:
-         *   - Yes: Get it from the character, fill it, and give it back so we
-         *          have the correct weight.
-         *   -  No: The container is missing so we put everything back into the
-         *          character's inventory.
-         *
-         * For items with negative location, we check if there is already a list
-         * of contents with the same location.  If so, we put it there and if not,
-         * we start a new list.
-         *
-         * Since location for contents is < 0, the list indices are switched to
-         * non-negative.
-         *
-         * This looks ugly, but it works.
-         */
-        if location > 0 {
-            /* Equipped */
-            j = (MAX_BAG_ROWS - 1) as usize;
-            loop {
-                if j == 0 {
-                    break;
-                }
-                if !cont_row[j].is_empty() {
-                    /* No container, back to inventory. */
-                    let ch = chars.get_mut(chid);
-                    for obj2 in cont_row[j].iter() {
-                        obj_to_char(objs.get_mut(*obj2), ch);
-                    }
-                    cont_row[j].clear();
-                }
-                j -= 1;
-            }
-            if !cont_row[0].is_empty() {
-                /* Content list existing. */
-                if objs.get(oid).get_obj_type() == ItemType::Container {
-                    /* Remove object, fill it, equip again. */
-                    oid = db
-                        .unequip_char(chars, objs, chid, (location - 1) as usize)
-                        .expect("unequip_char failed");
-                    objs.get_mut(oid).contains.clear(); /* Should be empty anyway, but just in case. */
-                    for oid2 in cont_row[0].iter() {
-                        obj_to_obj(chars, objs, *oid2, oid);
-                    }
-                    equip_char(
-                        &mut game.descriptors,
-                        chars,
-                        db,
-                        objs,
-                        chid,
-                        oid,
-                        (location - 1) as usize,
-                    );
-                } else {
-                    /* Object isn't container, empty the list. */
-                    let ch = chars.get_mut(chid);
-                    for oid2 in cont_row[0].iter() {
-                        obj_to_char(objs.get_mut(*oid2), ch);
-                    }
-                    cont_row[0].clear();
-                }
-            }
+        let depth = if location < 0 {
+            (-location) as usize
         } else {
-            /* location <= 0 */
-            j = MAX_BAG_ROWS as usize - 1;
-            let ch = chars.get_mut(chid);
-            loop {
-                if j == -location as usize {
-                    break;
-                }
-                if !cont_row[j].is_empty() {
-                    /* No container, back to inventory. */
-                    for obj2 in cont_row[j].iter() {
-                        obj_to_char(objs.get_mut(*obj2), ch);
-                    }
-                    cont_row[j].clear();
-                }
-                j -= 1;
-            }
-            if j == -location as usize && !cont_row[j].is_empty() {
-                /* Content list exists. */
-                let obj = objs.get_mut(oid);
-                if obj.get_obj_type() == ItemType::Container {
-                    /* Take the item, fill it, and give it back. */
-                    obj_from_char(chars, obj);
-                    obj.contains.clear();
-                    for &oid2 in cont_row[j].iter() {
-                        obj_to_obj(chars, objs, oid2, oid);
-                    }
-                    let obj = objs.get_mut(oid);
-                    obj_to_char(obj, chars.get_mut(chid)); /* Add to inventory first. */
-                } else {
-                    let ch = chars.get_mut(chid);
-                    /* Object isn't container, empty content list. */
-                    for oid2 in cont_row[j].iter() {
-                        obj_to_char(objs.get_mut(*oid2), ch);
-                    }
-                    cont_row[j].clear();
-                }
-            }
-            if (-MAX_BAG_ROWS..0).contains(&location) {
-                /*
-                 * TODO Let the object be part of the content list but put it at the
-                 * list's end.  Thus having the items in the same order as before
-                 * the character rented.
-                 */
-                // obj_from_char(obj.as_ref());
-                // if (obj2 = cont_row[-location - 1]) != NULL {
-                //     while (obj2 -> next_content)
-                //     obj2 = obj2 -> next_content;
-                //     obj2 -> next_content = obj;
-                // } else
-                // cont_row[-location - 1] = obj;
-            }
+            0
+        };
+        containers.truncate(depth);
+        let parent = depth
+            .checked_sub(1)
+            .and_then(|index| containers.get(index))
+            .copied()
+            .flatten();
+        if let Some(parent) = parent {
+            // Saved container weights already include their contents. Linking
+            // directly avoids adding the same weight a second time.
+            objs.get_mut(parent).contains.push(oid);
+            let child = objs.get_mut(oid);
+            child.in_obj = Some(parent);
+            child.carried_by = None;
+            child.set_in_room(crate::structs::NOWHERE);
+        } else {
+            // Orphaned or invalid-depth objects remain accessible to the player.
+            auto_equip(
+                game,
+                chars,
+                db,
+                objs,
+                chid,
+                oid,
+                if depth == 0 { location } else { LOC_INVENTORY },
+            );
+        }
+        if containers.len() == depth {
+            let container = (objs.get(oid).get_obj_type() == ItemType::Container).then_some(oid);
+            containers.push(container);
         }
     }
 
@@ -900,7 +819,9 @@ fn crash_save(
     if let Some(oid) = oid {
         result = obj_to_store(db, objs.get(oid), fp, location);
         for o in objs.get(oid).contains.clone() {
-            crash_save(db, objs, Some(o), fp, location - 1);
+            if !crash_save(db, objs, Some(o), fp, location.min(0) - 1) {
+                return false;
+            }
         }
 
         let mut toid = oid;
@@ -1321,8 +1242,8 @@ fn crash_cryosave(
 }
 
 /* ************************************************************************
-* Routines used for the receptionist					  *
-************************************************************************* */
+ * Routines used for the receptionist					  *
+ ************************************************************************* */
 
 fn crash_rent_deadline(
     game: &mut Game,

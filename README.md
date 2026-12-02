@@ -18,7 +18,7 @@ A modern Rust port of the classic CircleMUD text-based multiplayer online role-p
 
 ### Prerequisites
 
-- Rust 1.70+ (2021 edition)
+- Rust 1.88+ (2021 edition; tested with Rust 1.100.1)
 - Cargo package manager
 - Git (for cloning the repository)
 
@@ -185,9 +185,11 @@ cargo test
 # Run tests with output
 cargo test -- --nocapture
 
-# Run specific test module
-cargo test interpreter::tests
+# Run the isolated gameplay scenarios
+cargo test scenario_tests
 ```
+
+See [TESTING.md](TESTING.md) for the scenario fixtures and future testing roadmap.
 
 ## 📊 Performance
 

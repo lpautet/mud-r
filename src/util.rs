@@ -24,7 +24,6 @@ use log::{error, info};
 // struct time_info_data *real_time_passed(time_t t2, time_t t1);
 // struct time_info_data *mud_time_passed(time_t t2, time_t t1);
 // void prune_crlf(char *txt);
-use rand::Rng;
 
 use crate::class::CLASS_ABBREVS;
 use crate::constants::STR_APP;
@@ -733,10 +732,10 @@ impl CharData {
         self.char_specials.carry_items
     }
     pub fn incr_is_carrying_n(&mut self) {
-        self.char_specials.carry_weight += 1;
+        self.char_specials.carry_items += 1;
     }
     pub fn decr_is_carrying_n(&mut self) {
-        self.char_specials.carry_weight -= 1;
+        self.char_specials.carry_items -= 1;
     }
     pub fn set_is_carrying_n(&mut self, val: u8) {
         self.char_specials.carry_items = val;
@@ -1221,7 +1220,7 @@ pub fn rand_number(from: u32, to: u32) -> u32 {
      * deviation of both are identical (within the realm of statistical
      * identity) if the rand() implementation is non-broken.
      */
-    return rand::thread_rng().gen_range(from..to + 1);
+    return rand::random_range(from..=to);
 }
 
 /* simulates dice roll */
