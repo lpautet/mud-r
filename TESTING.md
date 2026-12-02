@@ -4,15 +4,33 @@ Run `cargo test --locked -j 1 -- --test-threads=1` from the repository root.
 The small in-memory scenario world exercises commands and player-record persistence
 without starting a network listener or touching `lib` or real player files. Its
 player-file test uses a unique temporary file. Scenarios cover movement, object
-transfers, closed containers, player-record persistence, and crash-saving and
-reloading a carried key and an equipped ring. The crash-save test starts a bounded
-child test process in a disposable working directory, because the production rent
-routines use relative paths. Its ignored worker is invoked by the parent test.
+transfers, closed containers, two-sided locked doors, player-record persistence,
+and crash-saving and reloading a carried key and an equipped ring. A paid-rent scenario checks that
+rentable inventory and equipment return, keys are excluded, two days of rent are
+charged across cash and bank funds, including an exact-balance case. The charged
+balance survives a fresh player-record load, and a subsequent item
+load does not charge again. A return just before one full day is also
+checked for a zero charge, and a return just after one day is charged one day.
+A cash-only payment checks that the bank balance remains unchanged.
+An insufficient-funds scenario checks that rented items are lost, funds remain
+unchanged, and the discarded items do not reappear on a later load. Rented
+container scenarios check contents, two levels of nesting, weight, and rent charges
+after a fresh load, including removal of a non-rentable key from a nested pouch.
+Equipment scenarios check that restored items move into inventory if their saved
+slot is occupied or their prototype can no longer be worn there. Another case
+checks that a removed equipment prototype does not prevent other items loading.
+An inventory scenario checks that identical items retain distinct saved properties.
+Missing-file and truncated-header scenarios check that loading leaves the player
+and funds unchanged; truncated headers remain untouched. A truncated-item scenario
+checks that complete preceding items load, the partial record is not loaded,
+and the damage is logged.
+The rent tests start bounded child test processes in disposable working directories because production routines
+use relative paths. The ignored worker is invoked by the parent tests.
 
 Future priorities:
 
-- Extend persistence coverage to rented and nested-container items, missing or
-  corrupt files, and additional equipment and inventory edge cases.
+- Extend persistence coverage to other corrupt-file cases and additional equipment
+  and inventory edge cases.
 - Introduce controlled randomness and time for repeatable combat, ticks, and timers.
 - Test login, reconnect, malformed input, and multiplayer interaction with bounded
   local Telnet and WebSocket clients against disposable copies of game data.

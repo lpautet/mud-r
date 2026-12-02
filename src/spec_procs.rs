@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: spec_procs.rs                                 Part of CircleMUD *
-*  Usage: implementation of special procedures for mobiles/objects/rooms  *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: spec_procs.rs                                 Part of CircleMUD *
+ *  Usage: implementation of special procedures for mobiles/objects/rooms  *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use log::error;
 
@@ -44,13 +44,19 @@ use crate::util::{add_follower, can_see, rand_number};
 use crate::{Game, TO_NOTVICT, TO_ROOM, TO_VICT};
 
 /* ********************************************************************
-*  Special procedures for mobiles                                     *
-******************************************************************** */
+ *  Special procedures for mobiles                                     *
+ ******************************************************************** */
 
 pub fn sort_spells(db: &mut DB) {
     /* initialize array, avoiding reserved. */
-    for a in 1..(MAX_SKILLS + 1) {
-        db.spell_sort_info[a] = a as i32;
+    for (a, value) in db
+        .spell_sort_info
+        .iter_mut()
+        .enumerate()
+        .take(MAX_SKILLS + 1)
+        .skip(1)
+    {
+        *value = a as i32;
     }
 
     db.spell_sort_info
@@ -528,8 +534,8 @@ pub fn mayor(
 }
 
 /* ********************************************************************
-*  General special procedures for mobiles                             *
-******************************************************************** */
+ *  General special procedures for mobiles                             *
+ ******************************************************************** */
 
 fn npc_steal(game: &mut Game, chars: &mut CharDepot, db: &mut DB, chid: CharId, victim_id: CharId) {
     let victim = chars.get(victim_id);
@@ -882,8 +888,8 @@ pub fn magic_user(
 }
 
 /* ********************************************************************
-*  Special procedures for mobiles                                      *
-******************************************************************** */
+ *  Special procedures for mobiles                                      *
+ ******************************************************************** */
 #[allow(clippy::too_many_arguments)]
 pub fn guild_guard(
     game: &mut Game,
@@ -1337,8 +1343,8 @@ pub fn pet_shops(
 }
 
 /* ********************************************************************
-*  Special procedures for objects                                     *
-******************************************************************** */
+ *  Special procedures for objects                                     *
+ ******************************************************************** */
 #[allow(clippy::too_many_arguments)]
 pub fn bank(
     game: &mut Game,

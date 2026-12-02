@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: act.other.rs                                  Part of CircleMUD *
-*  Usage: Miscellaneous player-level commands                             *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: act.other.rs                                  Part of CircleMUD *
+ *  Usage: Miscellaneous player-level commands                             *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use chrono::Utc;
 use std::cmp::{max, min};
@@ -368,7 +368,7 @@ pub fn do_steal(
 
     /* NO NO With Imp's and Shopkeepers, and if player thieving is not allowed */
     let is_protected = if let Some(mob) = db.get_mob_spec(vict) {
-        mob as usize == shop_keeper as usize
+        mob as usize == shop_keeper as *const () as usize
     } else {
         false
     };
@@ -1178,11 +1178,9 @@ pub fn do_split(
                 num += 1;
             }
         }
-        let share;
-        let rest;
-        if num != 0 && ch.aff_flagged(AffectFlags::GROUP) {
-            share = amount / num;
-            rest = amount % num;
+
+        let (share, rest) = if num != 0 && ch.aff_flagged(AffectFlags::GROUP) {
+            (amount / num, amount % num)
         } else {
             send_to_char(
                 &mut game.descriptors,
@@ -1190,7 +1188,7 @@ pub fn do_split(
                 "With whom do you wish to share your gold?\r\n",
             );
             return;
-        }
+        };
         let ch = chars.get_mut(chid);
         ch.set_gold(ch.get_gold() - share * (num - 1));
 
@@ -1363,17 +1361,16 @@ pub fn do_use(
                     return;
                 }
             }
-            SCMD_USE => {
+            SCMD_USE
                 if mag_item.get_obj_type() != ItemType::Wand
-                    && mag_item.get_obj_type() != ItemType::Staff
-                {
-                    send_to_char(
-                        &mut game.descriptors,
-                        ch,
-                        "You can't seem to figure out how to use it.\r\n",
-                    );
-                    return;
-                }
+                    && mag_item.get_obj_type() != ItemType::Staff =>
+            {
+                send_to_char(
+                    &mut game.descriptors,
+                    ch,
+                    "You can't seem to figure out how to use it.\r\n",
+                );
+                return;
             }
             _ => {}
         }

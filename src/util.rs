@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: utils.rs                                      Part of CircleMUD *
-*  Usage: various internal functions of a utility nature                  *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: utils.rs                                      Part of CircleMUD *
+ *  Usage: various internal functions of a utility nature                  *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 /* defines for mudlog() */
 use crate::depot::{CharDepot, CharId, HasId, ObjDepot, ObjId};
@@ -1220,7 +1220,7 @@ pub fn rand_number(from: u32, to: u32) -> u32 {
      * deviation of both are identical (within the realm of statistical
      * identity) if the rand() implementation is non-broken.
      */
-    return rand::random_range(from..=to);
+    rand::random_range(from..=to)
 }
 
 /* simulates dice roll */
@@ -1762,22 +1762,14 @@ pub fn get_filename(filename: &mut String, mode: FileType, orig_name: &str) -> b
         );
         return false;
     }
-    let prefix;
-    let suffix;
 
-    match mode {
-        FileType::Crash => {
-            prefix = LIB_PLROBJS;
-            suffix = SUF_OBJS;
-        }
-        FileType::Alias => {
-            prefix = LIB_PLRALIAS;
-            suffix = SUF_ALIAS;
-        } // FileType::Etext => {
-          //     prefix = LIB_PLRTEXT;
-          //     suffix = SUF_TEXT;
-          // }
-    }
+    let (prefix, suffix) = match mode {
+        FileType::Crash => (LIB_PLROBJS, SUF_OBJS),
+        FileType::Alias => (LIB_PLRALIAS, SUF_ALIAS), // FileType::Etext => {
+                                                      //     prefix = LIB_PLRTEXT;
+                                                      //     suffix = SUF_TEXT;
+                                                      // }
+    };
 
     let name = orig_name.to_lowercase();
     let middle = match name.chars().next() {

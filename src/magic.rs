@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: magic.rs                                      Part of CircleMUD *
-*  Usage: low-level functions for magic; spell template code              *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: magic.rs                                      Part of CircleMUD *
+ *  Usage: low-level functions for magic; spell template code              *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::{max, min};
 
@@ -1204,15 +1204,14 @@ pub fn mag_alter_objs(
             }
         }
 
-        SPELL_REMOVE_POISON => {
-            if (objs.get(oid).get_obj_type() == ItemType::Drinkcon)
+        SPELL_REMOVE_POISON
+            if ((objs.get(oid).get_obj_type() == ItemType::Drinkcon)
                 || ((objs.get(oid).get_obj_type() == ItemType::Fountain)
                     || (objs.get(oid).get_obj_type() == ItemType::Food)
-                        && objs.get(oid).get_obj_val(3) != 0)
-            {
-                objs.get_mut(oid).set_obj_val(3, 0);
-                to_char = "$p steams briefly.";
-            }
+                        && objs.get(oid).get_obj_val(3) != 0)) =>
+        {
+            objs.get_mut(oid).set_obj_val(3, 0);
+            to_char = "$p steams briefly.";
         }
         _ => {}
     }

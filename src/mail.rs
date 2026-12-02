@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: mail.rs                                       Part of CircleMUD *
-*  Usage: header file for mail system                                     *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: mail.rs                                       Part of CircleMUD *
+ *  Usage: header file for mail system                                     *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 /******* MUD MAIL SYSTEM HEADER FILE **********************
  ***     written by Jeremy Elson (jelson@circlemud.org) ***
@@ -60,8 +60,8 @@ const BLOCK_SIZE: usize = 100;
  */
 
 /* USER CHANGABLE DEFINES ABOVE **
-***************************************************************************
-**   DON'T TOUCH DEFINES BELOW  */
+ ***************************************************************************
+ **   DON'T TOUCH DEFINES BELOW  */
 
 const HEADER_BLOCK: i32 = -1;
 const LAST_BLOCK: i64 = -2;
@@ -664,9 +664,9 @@ From: {}\r\n\
 }
 
 /****************************************************************
-* Below is the spec_proc for a postmaster using the above       *
-* routines.  Written by Jeremy Elson (jelson@circlemud.org) *
-****************************************************************/
+ * Below is the spec_proc for a postmaster using the above       *
+ * routines.  Written by Jeremy Elson (jelson@circlemud.org) *
+ ****************************************************************/
 
 #[allow(clippy::too_many_arguments)]
 pub fn postmaster(

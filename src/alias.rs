@@ -1,14 +1,14 @@
 /* ***********************************************************************
-*  File: alias.rs                				A utility to CircleMUD	 *
-* Usage: writing/reading player's aliases.              				 *
-*	                                    								 *
-* Code done by Jeremy Hess and Chad Thompson             				 *
-* Modifed by George Greer for inclusion into CircleMUD bpl15.	    	 *
-*								                                     	 *
-* Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-* CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.		         *
-*  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                    *
-*********************************************************************** */
+ *  File: alias.rs                				A utility to CircleMUD	 *
+ * Usage: writing/reading player's aliases.              				 *
+ *	                                    								 *
+ * Code done by Jeremy Hess and Chad Thompson             				 *
+ * Modifed by George Greer for inclusion into CircleMUD bpl15.	    	 *
+ *								                                     	 *
+ * Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ * CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.		         *
+ *  Rust port Copyright (C) 2024 - 2025 Laurent Pautet                    *
+ *********************************************************************** */
 
 use std::fs;
 use std::fs::OpenOptions;
@@ -87,7 +87,7 @@ pub fn read_aliases(ch: &mut CharData) {
             if err.kind() != ErrorKind::NotFound {
                 error!(
                     "SYSERR: Couldn't open alias file '{}' for {}. {}",
-                    &xbuf,
+                    xbuf,
                     ch.get_name(),
                     err
                 );

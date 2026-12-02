@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: boards.rs                                     Part of CircleMUD *
-*  Usage: handling of multiple bulletin boards                            *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: boards.rs                                     Part of CircleMUD *
+ *  Usage: handling of multiple bulletin boards                            *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 /* FEATURES & INSTALLATION INSTRUCTIONS ***********************************
 
@@ -184,9 +184,9 @@ impl BoardSystem {
 }
 
 fn find_slot(b: &mut BoardSystem) -> Option<usize> {
-    for i in 0..INDEX_SIZE {
-        if !b.msg_storage_taken[i] {
-            b.msg_storage_taken[i] = true;
+    for (i, taken) in b.msg_storage_taken.iter_mut().enumerate().take(INDEX_SIZE) {
+        if !*taken {
+            *taken = true;
             return Some(i);
         }
     }
@@ -198,8 +198,8 @@ fn find_board(chars: &CharDepot, db: &DB, objs: &ObjDepot, chid: CharId) -> Opti
     let ch = chars.get(chid);
 
     for oid in db.world[ch.in_room() as usize].contents.iter() {
-        for i in 0..NUM_OF_BOARDS {
-            if db.boards.boardinfo[i].rnum == objs.get(*oid).get_obj_rnum() {
+        for (i, info) in db.boards.boardinfo.iter().enumerate().take(NUM_OF_BOARDS) {
+            if info.rnum == objs.get(*oid).get_obj_rnum() {
                 return Some(i);
             }
         }
@@ -207,8 +207,8 @@ fn find_board(chars: &CharDepot, db: &DB, objs: &ObjDepot, chid: CharId) -> Opti
 
     if ch.get_level() >= LVL_IMMORT {
         for oid in ch.carrying.iter() {
-            for i in 0..NUM_OF_BOARDS {
-                if db.boards.boardinfo[i].rnum == objs.get(*oid).get_obj_rnum() {
+            for (i, info) in db.boards.boardinfo.iter().enumerate().take(NUM_OF_BOARDS) {
+                if info.rnum == objs.get(*oid).get_obj_rnum() {
                     return Some(i);
                 }
             }
@@ -240,8 +240,8 @@ fn init_boards(db: &mut DB, texts: &mut TextDepot) {
             db.boards.boardinfo[i].rnum = rnum;
         }
         db.boards.num_of_msgs[i] = 0;
-        for j in 0..MAX_BOARD_MESSAGES {
-            db.boards.msg_index[i][j].slot_num = None;
+        for message in db.boards.msg_index[i].iter_mut().take(MAX_BOARD_MESSAGES) {
+            message.slot_num = None;
         }
         board_load_board(&mut db.boards, texts, i);
     }
@@ -489,8 +489,12 @@ There are {} messages on the board.\r\n",
                 }
             }
         } else {
-            for i in 0..db.boards.num_of_msgs[board_type] {
-                if let Some(heading) = &db.boards.msg_index[board_type][i].heading {
+            for (i, message) in db.boards.msg_index[board_type]
+                .iter()
+                .take(db.boards.num_of_msgs[board_type])
+                .enumerate()
+            {
+                if let Some(heading) = &message.heading {
                     buf.push_str(format!("{:2} : {}\r\n", i + 1, heading).as_str());
                 } else {
                     error!("SYSERR: Board {} is fubar'd.", board_type);

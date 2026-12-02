@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: mobact.rs                                     Part of CircleMUD *
-*  Usage: Functions for generating intelligent (?) behavior in mobiles    *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: mobact.rs                                     Part of CircleMUD *
+ *  Usage: Functions for generating intelligent (?) behavior in mobiles    *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use log::error;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,8 +24,8 @@ use crate::structs::{
     MOB_STAY_ZONE, MOB_WIMPY, NUM_OF_DIRS,
 };
 use crate::util::{can_get_obj, can_see, num_followers_charmed, rand_number, stop_follower};
+use crate::VictimRef;
 use crate::{act, Game, DB, TO_ROOM};
-use crate::{ VictimRef};
 
 impl Game {
     pub fn mobile_activity(

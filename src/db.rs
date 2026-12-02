@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: db.rs                                         Part of CircleMUD *
-*  Usage: Loading/saving chars, booting/resetting world, internal funcs   *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: db.rs                                         Part of CircleMUD *
+ *  Usage: Loading/saving chars, booting/resetting world, internal funcs   *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 use std::cmp::{max, min};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -62,9 +62,7 @@ use crate::util::{
     dice, get_line, mud_time_passed, mud_time_to_secs, prune_crlf, rand_number, time_now, touch,
     DisplayMode, SECS_PER_REAL_HOUR,
 };
-use crate::{
-    check_player_special, get_last_tell_mut, send_to_char, DescriptorDepot, Game,
-};
+use crate::{check_player_special, get_last_tell_mut, send_to_char, DescriptorDepot, Game};
 
 const CREDITS_FILE: &str = "./text/credits";
 const NEWS_FILE: &str = "./text/news";
@@ -305,8 +303,8 @@ impl DB {
 }
 
 /*************************************************************************
-*  routines for booting the system                                       *
-*************************************************************************/
+ *  routines for booting the system                                       *
+ *************************************************************************/
 
 /* this is necessary for the autowiz system */
 impl Game {
@@ -507,17 +505,6 @@ impl DB {
         }
         self.object_list.clear();
 
-        /* Rooms */
-        for cnt in 0..self.world.len() {
-            // self.world.borrow_mut()[cnt].ex_descriptions.clear();
-
-            for itr in 0..NUM_OF_DIRS {
-                if self.world[cnt].dir_option[itr].is_none() {
-                    continue;
-                }
-                // self.world.borrow_mut()[cnt].dir_option[itr] = None;
-            }
-        }
         self.world.clear();
 
         /* Objects */
@@ -525,14 +512,6 @@ impl DB {
         self.obj_index.clear();
 
         /* Mobiles */
-        for cnt in 0..self.mob_protos.len() {
-            while !self.mob_protos[cnt].affected.is_empty() {
-                //        self.affect_remove(
-                //          &self.mob_protos[cnt],
-                //        &self.mob_protos[cnt].affected[0],
-                //  );
-            }
-        }
         self.mob_protos.clear();
         self.mob_index.clear();
 
@@ -1892,9 +1871,7 @@ impl DB {
 
                 mobch.aff_abils = mobch.real_abils;
 
-                for j in 0..NUM_WEARS {
-                    mobch.equipment[j] = None;
-                }
+                mobch.equipment.fill(None);
 
                 mobch.nr = self.mob_protos.len() as MobRnum;
                 mobch.desc = None;
@@ -2315,7 +2292,6 @@ impl DB {
             }
 
             if zcmd.command == 'S' || zcmd.command == '$' {
-                zcmd.command = 'S';
                 break;
             }
             let mut error = 0;
@@ -2548,12 +2524,6 @@ impl DB {
             mob.points.max_hit = max_hit;
         }
 
-        {
-            let mut mp = mob.points;
-            mp.hit = mp.max_hit;
-            mp.mana = mp.max_mana;
-            mp.movem = mp.max_move;
-        }
         mob.player.time.birth = time_now();
         mob.player.time.played = 0;
         mob.player.time.logon = time_now();
@@ -3236,9 +3206,9 @@ pub fn store_to_char(texts: &mut TextDepot, st: &CharFileU, ch: &mut CharData) {
     ch.player.passwd.copy_from_slice(&st.pwd);
 
     /* Add all spell effects */
-    for i in 0..MAX_AFFECT {
-        if st.affected[i]._type != 0 {
-            ch.affected.push(st.affected[i]);
+    for affect in &st.affected {
+        if affect._type != 0 {
+            ch.affected.push(*affect);
         }
     }
 
@@ -3280,17 +3250,17 @@ pub fn char_to_store(
         error!("SYSERR: WARNING: OUT OF STORE ROOM FOR AFFECTED TYPES!!!");
     }
 
-    for i in 0..MAX_AFFECT {
+    for (i, stored_affect) in st.affected.iter_mut().enumerate() {
         let a = &ch.affected;
         let af = a.get(i);
         if let Some(af) = af {
-            st.affected[i] = *af;
+            *stored_affect = *af;
         } else {
-            st.affected[i]._type = 0; /* Zero signifies not used */
-            st.affected[i].duration = 0;
-            st.affected[i].modifier = 0;
-            st.affected[i].location = ApplyType::None;
-            st.affected[i].bitvector = AffectFlags::empty();
+            stored_affect._type = 0; /* Zero signifies not used */
+            stored_affect.duration = 0;
+            stored_affect.modifier = 0;
+            stored_affect.location = ApplyType::None;
+            stored_affect.bitvector = AffectFlags::empty();
         }
     }
 
@@ -3358,9 +3328,9 @@ pub fn char_to_store(
     st.pwd.copy_from_slice(&ch.get_passwd());
 
     /* add spell and eq affections back in now */
-    for i in 0..MAX_AFFECT {
-        if st.affected[i]._type != 0 {
-            ch.affected.push(st.affected[i]);
+    for affect in &st.affected {
+        if affect._type != 0 {
+            ch.affected.push(*affect);
         }
     }
 
@@ -3589,12 +3559,7 @@ fn clear_object(obj: &mut ObjData) {
  * (and then never again for that character).
  */
 impl DB {
-    pub(crate) fn init_char(
-        &mut self,
-        chars: &mut CharDepot,
-        texts: &mut TextDepot,
-        chid: CharId,
-    ) {
+    pub(crate) fn init_char(&mut self, chars: &mut CharDepot, texts: &mut TextDepot, chid: CharId) {
         /* *** if this is our first player --- he be God *** */
         if self.player_table.len() == 1 {
             let ch = chars.get_mut(chid);

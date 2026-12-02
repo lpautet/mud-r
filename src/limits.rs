@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: limits.rs                                     Part of CircleMUD *
-*  Usage: limits & gain funcs for HMV, exp, hunger/thirst, idle time      *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: limits.rs                                     Part of CircleMUD *
+ *  Usage: limits & gain funcs for HMV, exp, hunger/thirst, idle time      *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 use std::cmp::{max, min};
 use std::rc::Rc;
 
@@ -402,10 +402,8 @@ pub(crate) fn gain_condition(
         THIRST => {
             send_to_char(descs, ch, "You are thirsty.\r\n");
         }
-        DRUNK => {
-            if intoxicated {
-                send_to_char(descs, ch, "You are now sober.\r\n");
-            }
+        DRUNK if intoxicated => {
+            send_to_char(descs, ch, "You are now sober.\r\n");
         }
         _ => {}
     }

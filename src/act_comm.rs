@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: act.comm.rs                                   Part of CircleMUD *
-*  Usage: Player-level communication commands                             *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: act.comm.rs                                   Part of CircleMUD *
+ *  Usage: Player-level communication commands                             *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use crate::config::{HOLLER_MOVE_COST, LEVEL_CAN_SHOUT, NOPERSON, OK};
 use crate::depot::{CharDepot, CharId, HasId, ObjDepot, TextDepot};
@@ -24,7 +24,8 @@ use crate::structs::{
 };
 use crate::util::can_see_obj;
 use crate::{
-    _clrlevel, an, clr, DescriptorDepot, Game, VictimRef, CCNRM, CCRED, COLOR_LEV, TO_CHAR, TO_NOTVICT, TO_ROOM, TO_SLEEP, TO_VICT
+    _clrlevel, an, clr, DescriptorDepot, Game, VictimRef, CCNRM, CCRED, COLOR_LEV, TO_CHAR,
+    TO_NOTVICT, TO_ROOM, TO_SLEEP, TO_VICT,
 };
 use crate::{act, send_to_char, CharData, DB};
 
@@ -404,29 +405,17 @@ pub fn do_spec_comm(
 ) {
     let ch = chars.get(chid);
 
-    let action_sing;
-    let action_plur;
-    let action_others;
+    let (action_sing, action_plur, action_others) = match subcmd {
+        SCMD_WHISPER => ("whisper to", "whispers to", "$n whispers something to $N."),
 
-    match subcmd {
-        SCMD_WHISPER => {
-            action_sing = "whisper to";
-            action_plur = "whispers to";
-            action_others = "$n whispers something to $N.";
-        }
+        SCMD_ASK => ("ask", "asks", "$n asks $N a question."),
 
-        SCMD_ASK => {
-            action_sing = "ask";
-            action_plur = "asks";
-            action_others = "$n asks $N a question.";
-        }
-
-        _ => {
-            action_sing = "oops";
-            action_plur = "oopses";
-            action_others = "$n is tongue-tied trying to speak with $N.";
-        }
-    }
+        _ => (
+            "oops",
+            "oopses",
+            "$n is tongue-tied trying to speak with $N.",
+        ),
+    };
 
     let mut argument = argument.to_string();
     let mut buf = String::new();

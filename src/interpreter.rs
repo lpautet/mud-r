@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: interpreter.rs                                Part of CircleMUD *
-*  Usage: parse user commands, search for specials, call ACMD functions   *
-*                                                                         *
-*  All rights RESERVED.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: interpreter.rs                                Part of CircleMUD *
+ *  Usage: parse user commands, search for specials, call ACMD functions   *
+ *                                                                         *
+ *  All rights RESERVED.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::max;
 use std::collections::LinkedList;
@@ -77,8 +77,8 @@ use crate::structs::{
 };
 use crate::util::DisplayMode;
 use crate::{
-    _clrlevel, act, clr, save_char, send_to_char, write_to_q, Game, CCNRM, CCRED, DB,
-    PLR_DELETED, TO_ROOM,
+    _clrlevel, act, clr, save_char, send_to_char, write_to_q, Game, CCNRM, CCRED, DB, PLR_DELETED,
+    TO_ROOM,
 };
 
 /*
@@ -2845,7 +2845,7 @@ pub fn command_interpreter(
             ch,
             "You try, but the mind-numbing cold prevents you...\r\n",
         );
-    } else if cmd.command_pointer as usize == do_nothing as usize {
+    } else if cmd.command_pointer as usize == do_nothing as *const () as usize {
         send_to_char(
             &mut game.descriptors,
             ch,
@@ -3309,7 +3309,7 @@ pub fn find_command(command: &str) -> Option<usize> {
 }
 
 pub fn is_move(cmdnum: usize) -> bool {
-    CMD_INFO[cmdnum].command_pointer as usize == do_move as usize
+    CMD_INFO[cmdnum].command_pointer as usize == do_move as *const () as usize
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3400,8 +3400,8 @@ pub fn special(
 }
 
 /* *************************************************************************
-*  Stuff for controlling the non-playing sockets (get name, pwd etc)       *
-************************************************************************* */
+ *  Stuff for controlling the non-playing sockets (get name, pwd etc)       *
+ ************************************************************************* */
 
 // /* This function needs to die. */
 fn _parse_name(arg: &str) -> Option<&str> {
@@ -4368,8 +4368,7 @@ pub fn nanny(
         ConClose => {}
 
         _ => {
-            let char_name = if desc.character.is_some() {
-                let character_id = desc.character.expect("descriptor with no character !");
+            let char_name = if let Some(character_id) = desc.character {
                 let character = chars.get(character_id);
                 String::from(character.get_name().as_ref())
             } else {

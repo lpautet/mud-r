@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: handler.rs                                    Part of CircleMUD *
-*  Usage: internal funcs: moving and finding chars/objs                   *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: handler.rs                                    Part of CircleMUD *
+ *  Usage: internal funcs: moving and finding chars/objs                   *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::borrow::Borrow;
 use std::cmp::{max, min};
@@ -1161,9 +1161,9 @@ impl Game {
 }
 
 /* ***********************************************************************
-* Here follows high-level versions of some earlier routines, ie functions*
-* which incorporate the actual player-data                               *.
-*********************************************************************** */
+ * Here follows high-level versions of some earlier routines, ie functions*
+ * which incorporate the actual player-data                               *.
+ *********************************************************************** */
 pub fn get_player_vis<'a>(
     descs: &DescriptorDepot,
     chars: &'a CharDepot,
@@ -1647,21 +1647,21 @@ impl DB {
             obj.description = Rc::from(format!("{} is lying here.", money_desc(amount)).as_str());
 
             new_descr.keyword = Rc::from("coins gold");
-            let buf;
-            if amount < 10 {
-                buf = format!("There are {} coins.", amount);
+
+            let buf = if amount < 10 {
+                format!("There are {} coins.", amount)
             } else if amount < 100 {
-                buf = format!("There are about {} coins.", 10 * (amount / 10));
+                format!("There are about {} coins.", 10 * (amount / 10))
             } else if amount < 1000 {
-                buf = format!("It looks to be about {} coins.", 100 * (amount / 100));
+                format!("It looks to be about {} coins.", 100 * (amount / 100))
             } else if amount < 100000 {
-                buf = format!(
+                format!(
                     "You guess there are, maybe, {} coins.",
                     1000 * ((amount / 1000) + rand_number(0, (amount / 1000) as u32) as i32)
-                );
+                )
             } else {
-                buf = "There are a LOT of coins.".to_string(); /* strcpy: OK (is < 200) */
-            }
+                "There are a LOT of coins.".to_string() /* strcpy: OK (is < 200) */
+            };
             new_descr.description = Rc::from(buf.as_str());
         }
 

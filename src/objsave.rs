@@ -202,16 +202,11 @@ fn auto_equip(
                     location = LOC_INVENTORY;
                 }
             }
-            WEAR_HOLD => {
-                if obj.can_wear(WearFlags::HOLD)
+            WEAR_HOLD
+                if (obj.can_wear(WearFlags::HOLD)
                     || ch.is_warrior()
                         && obj.can_wear(WearFlags::WIELD)
-                        && obj.get_obj_type() == ItemType::Weapon
-                {
-                } else {
-                    location = LOC_INVENTORY;
-                }
-            }
+                        && obj.get_obj_type() == ItemType::Weapon) => {}
             _ => {
                 location = LOC_INVENTORY;
             }
@@ -273,7 +268,7 @@ pub fn crash_delete_file(name: &str) -> bool {
     if let Err(err) = OpenOptions::new().read(true).open(&filename) {
         if err.kind() != ErrorKind::NotFound {
             /* if it fails but NOT because of no file */
-            error!("SYSERR: deleting crash file {} (1): {}", &filename, err);
+            error!("SYSERR: deleting crash file {} (1): {}", filename, err);
         }
         return false;
     }
@@ -299,7 +294,7 @@ pub fn crash_delete_crashfile(ch: &CharData) -> bool {
         Err(err) => {
             if err.kind() != ErrorKind::NotFound {
                 /* if it fails, NOT because of no file */
-                error!("SYSERR: checking for crash file {} (3): {}", &filename, err);
+                error!("SYSERR: checking for crash file {} (3): {}", filename, err);
             }
             return false;
         }
@@ -341,7 +336,7 @@ fn crash_clean_file(name: &str) -> bool {
         Err(err) => {
             if err.kind() != ErrorKind::NotFound {
                 /* if it fails, NOT because of no file */
-                error!("SYSERR: OPENING OBJECT FILE {} (4): {}", &filename, err);
+                error!("SYSERR: OPENING OBJECT FILE {} (4): {}", filename, err);
             }
             return false;
         }
@@ -383,9 +378,9 @@ fn crash_clean_file(name: &str) -> bool {
 }
 
 pub fn update_obj_file(db: &DB) {
-    for i in 0..db.player_table.len() {
-        if !db.player_table[i].name.is_empty() {
-            crash_clean_file(&db.player_table[i].name);
+    for player in &db.player_table {
+        if !player.name.is_empty() {
+            crash_clean_file(&player.name);
         }
     }
 }
@@ -407,7 +402,7 @@ pub fn crash_listrent(
         Err(err) => {
             if err.kind() != ErrorKind::NotFound {
                 /* if it fails, NOT because of no file */
-                error!("SYSERR: OPENING OBJECT FILE {} (4): {}", &filename, err);
+                error!("SYSERR: OPENING OBJECT FILE {} (4): {}", filename, err);
             } else {
                 send_to_char(
                     &mut game.descriptors,
@@ -719,11 +714,21 @@ pub fn crash_load(
                 mem::size_of::<ObjFileElem>(),
             );
         }
-        if let Err(err) = fl.read_exact(slice) {
+        // EOF before an item is normal; EOF after its first byte means the
+        // record is truncated and the remaining item cannot be recovered.
+        if let Err(err) = fl.read_exact(&mut slice[..1]) {
             if err.kind() == ErrorKind::UnexpectedEof {
                 break;
             }
-            error!("SYSERR: Reading crash file: Crash_load");
+            error!("SYSERR: Reading crash file {}: {}", filename, err);
+            return 1;
+        }
+        if let Err(err) = fl.read_exact(&mut slice[1..]) {
+            if err.kind() == ErrorKind::UnexpectedEof {
+                error!("SYSERR: Truncated item record in crash file {}", filename);
+                break;
+            }
+            error!("SYSERR: Reading crash file {}: {}", filename, err);
             return 1;
         }
 
@@ -876,14 +881,10 @@ fn crash_extract_objs(chars: &mut CharDepot, db: &mut DB, objs: &mut ObjDepot, o
 }
 
 fn crash_is_unrentable(obj: &ObjData) -> bool {
-    if obj.obj_flagged(ExtraFlags::NORENT)
+    obj.obj_flagged(ExtraFlags::NORENT)
         || obj.get_obj_rent() < 0
         || obj.get_obj_rnum() == NOTHING
         || obj.get_obj_type() == ItemType::Key
-    {
-        return true;
-    }
-    false
 }
 
 fn crash_extract_norents(chars: &mut CharDepot, db: &mut DB, objs: &mut ObjDepot, oid: ObjId) {

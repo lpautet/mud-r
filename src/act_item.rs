@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: act.item.rs                                   Part of CircleMUD *
-*  Usage: object handling routines -- get/drop and container handling     *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: act.item.rs                                   Part of CircleMUD *
+ *  Usage: object handling routines -- get/drop and container handling     *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::min;
 use std::rc::Rc;
@@ -771,7 +771,7 @@ pub fn do_get(
                     send_to_char(
                         &mut game.descriptors,
                         ch,
-                        format!("You don't have {} {}.\r\n", an!(&arg2), &arg2).as_str(),
+                        format!("You don't have {} {}.\r\n", an!(&arg2), arg2).as_str(),
                     );
                 }
                 Some(c) if c.get_obj_type() != ItemType::Container => {
@@ -891,7 +891,7 @@ pub fn do_get(
                     send_to_char(
                         &mut game.descriptors,
                         ch,
-                        format!("You can't seem to find any {}s here.\r\n", &arg2).as_str(),
+                        format!("You can't seem to find any {}s here.\r\n", arg2).as_str(),
                     );
                 }
             }

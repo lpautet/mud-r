@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: main.rs                                       Part of CircleMUD *
-*  Usage: Communication, socket handling, main(), central game loop       *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: main.rs                                       Part of CircleMUD *
+ *  Usage: Communication, socket handling, main(), central game loop       *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 use std::borrow::Borrow;
 use std::cmp::max;
 use std::collections::LinkedList;
@@ -304,8 +304,8 @@ pub struct Game {
 }
 
 /***********************************************************************
-*  main game loop and related stuff                                    *
-***********************************************************************/
+ *  main game loop and related stuff                                    *
+ ***********************************************************************/
 
 fn main() -> ExitCode {
     // env_logger::Builder::from_env(Env::default().default_filter_or("info")).init();
@@ -870,8 +870,8 @@ impl Game {
 }
 
 /* ******************************************************************
-*  general utility stuff (for local use)                            *
-****************************************************************** */
+ *  general utility stuff (for local use)                            *
+ ****************************************************************** */
 
 /*
  *  new code to calculate time differences, which works on systems
@@ -1014,8 +1014,8 @@ impl DescriptorData {
 }
 
 /* ******************************************************************
-*  socket handling                                                  *
-****************************************************************** */
+ *  socket handling                                                  *
+ ****************************************************************** */
 
 /*
  * get_bind_addr: Return a struct in_addr that should be used in our
@@ -1302,7 +1302,9 @@ fn process_output(
             Some(ConnectionType::Telnet(ref mut stream)) => write_to_descriptor(stream, &i),
             Some(ConnectionType::WebSocket(ref mut ws)) => {
                 // Send WebSocket text message
-                match ws.send(Message::Text(String::from_utf8_lossy(&i).to_string().into())) {
+                match ws.send(Message::Text(
+                    String::from_utf8_lossy(&i).to_string().into(),
+                )) {
                     Ok(_) => Ok(i.len()),
                     Err(_) => Err(Error::other("WebSocket write error")),
                 }
@@ -1319,7 +1321,9 @@ fn process_output(
             Some(ConnectionType::Telnet(ref mut stream)) => write_to_descriptor(stream, &i[2..]),
             Some(ConnectionType::WebSocket(ref mut ws)) => {
                 // Send WebSocket text message (skip the first 2 bytes)
-                match ws.send(Message::Text(String::from_utf8_lossy(&i[2..]).to_string().into())) {
+                match ws.send(Message::Text(
+                    String::from_utf8_lossy(&i[2..]).to_string().into(),
+                )) {
                     Ok(_) => Ok(i.len() - 2),
                     Err(_) => Err(Error::other("WebSocket write error")),
                 }
@@ -1521,7 +1525,7 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
 
     let ptr = 0usize;
     while let Some(mut nl_pos_val) = nl_pos {
-        tmp.truncate(0);
+        tmp.clear();
         space_left = MAX_INPUT_LENGTH as i128 - 1;
 
         /* The '> 1' reserves room for a '$ => $$' expansion. */
@@ -2263,7 +2267,7 @@ pub fn act(
         return;
     }
     /* ASSUMPTION: at this point we know type must be TO_NOTVICT or TO_ROOM */
-    let char_list;
+
     let ch_in_room = if let Some(c) = ch {
         c.in_room()
     } else {
@@ -2274,14 +2278,14 @@ pub fn act(
     } else {
         NOWHERE
     };
-    if ch_in_room != NOWHERE {
-        char_list = &db.world[ch_in_room as usize].peoples;
+    let char_list = if ch_in_room != NOWHERE {
+        &db.world[ch_in_room as usize].peoples
     } else if obj_in_room != NOWHERE {
-        char_list = &db.world[obj_in_room as usize].peoples;
+        &db.world[obj_in_room as usize].peoples
     } else {
         error!("SYSERR: no valid target to act()!");
         return;
-    }
+    };
 
     for &to_id in char_list {
         let to = chars.get(to_id);

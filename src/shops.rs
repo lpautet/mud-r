@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: shop.rs                                       Part of CircleMUD *
-*  Usage: shop file definitions, structures, constants                    *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: shop.rs                                       Part of CircleMUD *
+ *  Usage: shop file definitions, structures, constants                    *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::min;
 use std::fs::File;
@@ -1166,8 +1166,8 @@ fn slide_obj(
     let obj_id = keeper.carrying.remove(len - 1);
     let mut idx: Option<usize> = None;
     let keeper = chars.get(keeper_id);
-    for i in 0..keeper.carrying.len() {
-        if same_obj(objs.get(keeper.carrying[i]), objs.get(obj_id)) {
+    for (i, &item) in keeper.carrying.iter().enumerate() {
+        if same_obj(objs.get(item), objs.get(obj_id)) {
             idx = Some(i);
         }
     }
@@ -1634,12 +1634,7 @@ pub fn shopping_list(
 }
 
 fn ok_shop_room(shop: &ShopData, room: RoomVnum) -> bool {
-    for mindex in 0..shop.in_room.len() {
-        if shop.in_room[mindex] == room {
-            return true;
-        }
-    }
-    false
+    shop.in_room.contains(&room)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1762,7 +1757,7 @@ pub fn ok_damage_shopkeeper(
     if !db.is_mob(victim)
         || db.mob_index[victim.get_mob_rnum() as usize]
             .func
-            .is_some_and(|func| func as usize != shop_keeper as usize)
+            .is_some_and(|func| func as usize != shop_keeper as *const () as usize)
     {
         return true;
     }
@@ -2161,7 +2156,7 @@ pub fn assign_the_shopkeepers(db: &mut DB) {
         /* Having SHOP_FUNC() as 'shop_keeper' will cause infinite recursion. */
         if db.mob_index[shop.keeper as usize]
             .func
-            .is_some_and(|func| func as usize != shop_keeper as usize)
+            .is_some_and(|func| func as usize != shop_keeper as *const () as usize)
         {
             shop.func = db.mob_index[shop.keeper as usize].func;
         }

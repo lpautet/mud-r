@@ -1,13 +1,13 @@
 /* ************************************************************************
-*   File: spell_parser.rs                               Part of CircleMUD *
-*  Usage: top-level magic routines; outside points of entry to magic sys. *
-*                                                                         *
-*  All rights reserved.  See license.doc for complete information.        *
-*                                                                         *
-*  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
-*  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
-*  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
-************************************************************************ */
+ *   File: spell_parser.rs                               Part of CircleMUD *
+ *  Usage: top-level magic routines; outside points of entry to magic sys. *
+ *                                                                         *
+ *  All rights reserved.  See license.doc for complete information.        *
+ *                                                                         *
+ *  Copyright (C) 1993, 94 by the Trustees of the Johns Hopkins University *
+ *  CircleMUD is based on DikuMUD, Copyright (C) 1990, 1991.               *
+ *  Rust port Copyright (C) 2023 - 2025 Laurent Pautet                     *
+ ************************************************************************ */
 
 use std::cmp::{max, min};
 
@@ -456,13 +456,19 @@ pub fn skill_name(db: &DB, num: i32) -> &'static str {
 
 pub fn find_skill_num(db: &DB, name: &str) -> Option<i32> {
     let mut ok;
-    for skindex in 1..(TOP_SPELL_DEFINE + 1) {
-        if is_abbrev(name, db.spell_info[skindex].name) {
+    for (skindex, spell) in db
+        .spell_info
+        .iter()
+        .enumerate()
+        .take(TOP_SPELL_DEFINE + 1)
+        .skip(1)
+    {
+        if is_abbrev(name, spell.name) {
             return Some(skindex as i32);
         }
 
         ok = true;
-        let tempbuf = db.spell_info[skindex].name;
+        let tempbuf = spell.name;
         let mut first = String::new();
         let mut first2 = String::new();
         let mut temp = any_one_arg(tempbuf, &mut first);
@@ -1661,9 +1667,7 @@ fn spello(
     wearoff: &'static str,
 ) {
     let spl = spl as usize;
-    for i in 0..NUM_CLASSES {
-        db.spell_info[spl].min_level[i] = LVL_IMMORT as i32;
-    }
+    db.spell_info[spl].min_level.fill(LVL_IMMORT as i32);
 
     db.spell_info[spl].mana_max = max_mana;
     db.spell_info[spl].mana_min = min_mana;
