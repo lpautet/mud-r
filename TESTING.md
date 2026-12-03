@@ -30,13 +30,19 @@ and the damage is logged.
 The rent tests start bounded child test processes in disposable working directories because production routines
 use relative paths. The ignored worker is invoked by the parent tests.
 
+The Telnet integration test starts a loopback-only server with a disposable mini
+world, creates two characters, checks their saved IDs, and logs them in after a
+server restart, then checks speech and an item handoff between simultaneous
+players. Run it alone with `cargo test --locked -j 1 --test telnet_reconnect`.
+The server also accepts `--bind 127.0.0.1` for local-only play.
+
 Future priorities:
 
 - Extend persistence coverage to other corrupt-file cases and additional equipment
   and inventory edge cases.
 - Introduce controlled randomness and time for repeatable combat, ticks, and timers.
-- Test login, reconnect, malformed input, and multiplayer interaction with bounded
-  local Telnet and WebSocket clients against disposable copies of game data.
+- Extend bounded local-client tests to malformed input, multiplayer interaction,
+  and WebSocket connections against disposable copies of game data.
 - Compare selected behavior with the original CircleMUD; investigate differences
   rather than assuming either implementation is always correct.
 - Add parser and world-file validation, property tests, and regression tests for
