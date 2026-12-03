@@ -134,6 +134,10 @@ struct Args {
     #[arg(short = 's', long = "no-specials")]
     no_specials: bool,
 
+    /// IP address to bind the Telnet and WebSocket listeners
+    #[arg(long = "bind")]
+    bind_address: Option<IpAddr>,
+
     /// Port number to listen on (must be > 1024)
     #[arg(value_name = "PORT")]
     port: Option<u16>,
@@ -408,8 +412,12 @@ fn main() -> ExitCode {
         boot_world(&mut game, &mut db, &mut chars, &mut texts);
     } else {
         info!("Running game on port {}.", port);
-        game.mother_desc = Some(init_socket(port));
-        game.websocket_listener = Some(init_socket(port + 1));
+        let bind_addr = args.bind_address.unwrap_or_else(get_bind_addr);
+        if args.bind_address.is_some() {
+            info!("Binding only to IP address {}", bind_addr);
+        }
+        game.mother_desc = Some(init_socket(port, bind_addr));
+        game.websocket_listener = Some(init_socket(port + 1, bind_addr));
         info!("WebSocket server listening on port {}.", port + 1);
         game.init_game(&mut chars, &mut db, &mut texts, &mut objs, port);
     }
@@ -488,8 +496,8 @@ impl Game {
  * init_socket sets up the mother descriptor - creates the socket, sets
  * its options up, binds it, and listens.
  */
-fn init_socket(port: u16) -> TcpListener {
-    let socket_addr = SocketAddr::new(get_bind_addr(), port);
+fn init_socket(port: u16, bind_addr: IpAddr) -> TcpListener {
+    let socket_addr = SocketAddr::new(bind_addr, port);
     let listener = TcpListener::bind(socket_addr).unwrap_or_else(|error| {
         error!("SYSERR: Error creating socket {}", error);
         process::exit(1);
@@ -563,20 +571,18 @@ impl Game {
                 missed_pulses = 0;
             } else {
                 missed_pulses = (process_time.as_micros() / OPT_USEC) as i128;
-                let secs = process_time.as_micros() / 1000000;
-                let usecs = process_time.as_micros() % 1000000;
-                process_time += Duration::new(secs as u64, usecs as u32);
+                process_time = Duration::from_micros((process_time.as_micros() % OPT_USEC) as u64);
             }
 
             /* Calculate the time we should wake up */
             let now = Instant::now();
             last_time = before_sleep + opt_time - process_time;
-            if last_time > now {
-                /* Now keep sleeping until that time has come */
-                timeout = last_time - Instant::now();
+            if let Some(remaining) = last_time.checked_duration_since(now) {
+                /* Sleep until the scheduled tick; keep that deadline as the
+                 * baseline so sleep time is not counted as processing time. */
+                timeout = remaining;
                 thread::sleep(timeout);
             }
-            last_time = now;
 
             /* If there are new telnet connections waiting, accept them. */
             if let Some(ref listener) = self.mother_desc {
