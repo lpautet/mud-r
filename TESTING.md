@@ -33,16 +33,26 @@ use relative paths. The ignored worker is invoked by the parent tests.
 The Telnet integration test starts a loopback-only server with a disposable mini
 world, creates two characters, checks their saved IDs, and logs them in after a
 server restart, then checks speech and an item handoff between simultaneous
-players. Run it alone with `cargo test --locked -j 1 --test telnet_reconnect`.
-The server also accepts `--bind 127.0.0.1` for local-only play.
+players. It exercises fragmented lines, control and backspace characters, dollar
+escaping, fragmented Telnet negotiation, UTF-8 filtering (including split
+characters), multiple commands per
+read, long lines, and isolation
+of an oversized input, plus an abrupt Telnet disconnect and reconnect. A WebSocket scenario checks login, basic commands, split
+and batched messages, UTF-8 filtering, and close followed by reconnect. The
+disconnect tests check that character changes and pending inventory are written
+to disk, including equipped-item recovery after a server restart and removal of
+dropped items. An in-memory heartbeat test
+checks that the autosave counter advances only on its minute pulse. Run these with
+`cargo test --locked -j 1 --test telnet_reconnect`. The server also accepts
+`--bind 127.0.0.1` for local-only play.
 
 Future priorities:
 
 - Extend persistence coverage to other corrupt-file cases and additional equipment
   and inventory edge cases.
 - Introduce controlled randomness and time for repeatable combat, ticks, and timers.
-- Extend bounded local-client tests to malformed input, multiplayer interaction,
-  and WebSocket connections against disposable copies of game data.
+- Extend bounded local-client tests to additional malformed input, reconnects,
+  and multiplayer interactions over Telnet and WebSocket.
 - Compare selected behavior with the original CircleMUD; investigate differences
   rather than assuming either implementation is always correct.
 - Add parser and world-file validation, property tests, and regression tests for

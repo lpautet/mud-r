@@ -52,7 +52,7 @@ use crate::house::house_save_all;
 use crate::interpreter::{command_interpreter, is_abbrev, nanny, perform_alias};
 use crate::magic::affect_update;
 use crate::modify::{show_string, string_add};
-use crate::objsave::crash_save_all;
+use crate::objsave::{crash_crashsave, crash_save_all};
 use crate::structs::ConState::{ConClose, ConDisconnect, ConGetName, ConPassword, ConPlaying};
 use crate::structs::*;
 use crate::telnet::{IAC, TELOPT_ECHO, WILL, WONT};
@@ -160,6 +160,44 @@ pub enum ConnectionType {
 }
 
 #[derive(Default)]
+enum TelnetInputState {
+    #[default]
+    Data,
+    Command,
+    Option,
+    Subnegotiation,
+    SubnegotiationCommand,
+}
+
+fn telnet_data_byte(state: &mut TelnetInputState, byte: u8) -> Option<u8> {
+    match state {
+        TelnetInputState::Data if byte == IAC => *state = TelnetInputState::Command,
+        TelnetInputState::Data => return byte.is_ascii().then_some(byte),
+        TelnetInputState::Command => {
+            *state = match byte {
+                251..=254 => TelnetInputState::Option, // WILL, WONT, DO, DONT
+                250 => TelnetInputState::Subnegotiation, // SB
+                _ => TelnetInputState::Data,
+            };
+        }
+        TelnetInputState::Option => *state = TelnetInputState::Data,
+        TelnetInputState::Subnegotiation if byte == IAC => {
+            *state = TelnetInputState::SubnegotiationCommand;
+        }
+        TelnetInputState::Subnegotiation => {}
+        TelnetInputState::SubnegotiationCommand => {
+            *state = if byte == 240 {
+                // SE
+                TelnetInputState::Data
+            } else {
+                TelnetInputState::Subnegotiation
+            };
+        }
+    }
+    None
+}
+
+#[derive(Default)]
 pub struct TextData {
     id: TextId,
     pub text: String,
@@ -188,6 +226,7 @@ pub struct DescriptorData {
     id: DescriptorId,
     connection: Option<ConnectionType>,
     // connection type (telnet or websocket)
+    telnet_input_state: TelnetInputState,
     host: Rc<str>,
     // hostname
     bad_pws: u8,
@@ -255,6 +294,7 @@ impl Default for DescriptorData {
         DescriptorData {
             id: Default::default(),
             connection: None,
+            telnet_input_state: TelnetInputState::default(),
             host: Rc::from(""),
             bad_pws: 0,
             idle_tics: 0,
@@ -616,27 +656,41 @@ impl Game {
             let mut buf = [0u8];
             for d_id in self.descriptor_list.clone() {
                 // First, try to poll WebSocket for new messages
-                self.poll_websocket_input(d_id);
+                let websocket_closed = self.poll_websocket_input(d_id);
 
-                let has_input = match &self.desc(d_id).connection {
-                    Some(ConnectionType::Telnet(stream)) => match stream.peek(&mut buf) {
-                        Ok(size) if size != 0 => true,
-                        Ok(_) => false,
-                        Err(err) if err.kind() == ErrorKind::WouldBlock => false,
-                        Err(err) => {
-                            error!("Error while peeking TCP Stream: {} ({})", err, err.kind());
-                            false
+                let input_status = if websocket_closed {
+                    Err(())
+                } else {
+                    match &self.desc(d_id).connection {
+                        Some(ConnectionType::Telnet(stream)) => match stream.peek(&mut buf) {
+                            Ok(0) => Err(()),
+                            Ok(_) => Ok(true),
+                            Err(err) if err.kind() == ErrorKind::WouldBlock => Ok(false),
+                            Err(err) => {
+                                error!("Error while peeking TCP Stream: {} ({})", err, err.kind());
+                                Err(())
+                            }
+                        },
+                        Some(ConnectionType::WebSocket(_)) => {
+                            // Check if WebSocket has buffered input
+                            Ok(!self.desc(d_id).websocket_input_buffer.is_empty())
                         }
-                    },
-                    Some(ConnectionType::WebSocket(_)) => {
-                        // Check if WebSocket has buffered input
-                        !self.desc(d_id).websocket_input_buffer.is_empty()
+                        None => Ok(false),
                     }
-                    None => false,
                 };
-
-                if has_input {
-                    _ = process_input(&mut self.descriptors, d_id);
+                let input_failed = match input_status {
+                    Ok(true) => process_input(&mut self.descriptors, d_id).is_err(),
+                    Ok(false) => false,
+                    Err(()) => true,
+                };
+                if input_failed {
+                    let desc = self.desc_mut(d_id);
+                    let next_state = if desc.state() == ConPlaying {
+                        ConDisconnect
+                    } else {
+                        ConClose
+                    };
+                    desc.set_state(next_state);
                 }
             }
 
@@ -852,7 +906,7 @@ impl Game {
             //fflush(player_fl);
         }
 
-        if AUTO_SAVE && !pulse.is_multiple_of(PULSE_AUTOSAVE) {
+        if AUTO_SAVE && pulse.is_multiple_of(PULSE_AUTOSAVE) {
             /* 1 minute */
             self.mins_since_crashsave += 1;
             if self.mins_since_crashsave >= AUTOSAVE_TIME as u32 {
@@ -1231,7 +1285,7 @@ impl Game {
         }
     }
 
-    fn poll_websocket_input(&mut self, d_id: DescriptorId) {
+    fn poll_websocket_input(&mut self, d_id: DescriptorId) -> bool {
         if let Some(ConnectionType::WebSocket(ref mut ws)) = self.desc_mut(d_id).connection.as_mut()
         {
             match ws.read() {
@@ -1246,7 +1300,8 @@ impl Game {
                         .extend_from_slice(&data);
                 }
                 Ok(Message::Close(_)) => {
-                    // Connection closed - this will be handled elsewhere
+                    let _ = ws.flush();
+                    return true;
                 }
                 Ok(_) => {
                     // Ignore ping/pong frames
@@ -1256,11 +1311,10 @@ impl Game {
                 {
                     // No data available - this is normal for non-blocking sockets
                 }
-                Err(_) => {
-                    // Other errors - connection may be broken
-                }
+                Err(_) => return true,
             }
         }
+        false
     }
 }
 
@@ -1413,6 +1467,7 @@ fn write_to_descriptor(stream: &mut TcpStream, txt: &[u8]) -> Result<usize, Erro
  */
 fn perform_socket_read(d: &mut DescriptorData) -> std::io::Result<usize> {
     let input = &mut d.inbuf;
+    let is_telnet = matches!(d.connection, Some(ConnectionType::Telnet(_)));
     let mut buf = [0u8; 4096];
 
     let read_result = match &mut d.connection {
@@ -1437,29 +1492,27 @@ fn perform_socket_read(d: &mut DescriptorData) -> std::io::Result<usize> {
     };
 
     match read_result {
+        Err(err) if err.kind() == ErrorKind::WouldBlock => Ok(0),
         Err(err) => {
             error!("{:?}", err);
             Err(err)
         }
-        Ok(r) => match std::str::from_utf8(&buf[..r]) {
-            Err(err) => {
-                if err.valid_up_to() == 0 && buf[0] == IAC && r == 3 {
-                    // this is a telnet command, no worries we can ignore that read
+        Ok(r) => {
+            // Commands are ASCII-only. Telnet control sequences have their own
+            // per-connection state, including when split across socket reads.
+            let start_len = input.len();
+            for &byte in &buf[..r] {
+                let data = if is_telnet {
+                    telnet_data_byte(&mut d.telnet_input_state, byte)
                 } else {
-                    error!(
-                        "UTF-8 ERROR read={} invalid={:?} err={:?}",
-                        r,
-                        buf[err.valid_up_to()],
-                        err
-                    );
+                    byte.is_ascii().then_some(byte)
+                };
+                if let Some(byte) = data {
+                    input.push(char::from(byte));
                 }
-                Ok(0)
             }
-            Ok(s) => {
-                input.push_str(s);
-                Ok(r)
-            }
-        },
+            Ok(input.len() - start_len)
+        }
     }
 }
 
@@ -1479,11 +1532,11 @@ fn perform_socket_read(d: &mut DescriptorData) -> std::io::Result<usize> {
 fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool, Error> {
     let mut failed_subst;
     let mut bytes_read;
-    let mut read_point = 0;
     let mut nl_pos: Option<usize> = None;
     let mut tmp = String::new();
     let desc = descs.get_mut(d_id);
     let buf_length = desc.inbuf.len();
+    let mut read_point = buf_length;
 
     /* first, find the point where we left off reading data */
     let mut space_left = (MAX_RAW_INPUT_LENGTH as i128) - (buf_length as i128) - 1;
@@ -1504,11 +1557,11 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
 
         /* search for a newline in the data we just read */
         for i in read_point..read_point + bytes_read {
-            if let Some(x) = desc.inbuf.chars().nth(i) {
+            if let Some(&byte) = desc.inbuf.as_bytes().get(i) {
                 if nl_pos.is_some() {
                     break;
                 }
-                if isnewl!(x) {
+                if isnewl!(byte as char) {
                     nl_pos = Some(i);
                 }
             } else {
@@ -1538,14 +1591,8 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
 
         /* The '> 1' reserves room for a '$ => $$' expansion. */
         let desc = descs.get_mut(d_id);
-        for ptr in 0..desc.inbuf.len() {
-            let Some(x) = desc.inbuf.chars().nth(ptr) else {
-                error!(
-                    "SYSERR: process_input: invalid character at position {} of {}",
-                    ptr, desc.inbuf
-                );
-                break;
-            };
+        for ptr in read_point..desc.inbuf.len() {
+            let x = desc.inbuf.as_bytes()[ptr] as char;
             if space_left <= 1 || ptr >= nl_pos_val {
                 break;
             }
@@ -1642,13 +1689,7 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
         }
 
         /* find the end of this line */
-        while nl_pos_val < desc.inbuf.len()
-            && isnewl!(desc
-                .inbuf
-                .chars()
-                .nth(nl_pos_val)
-                .expect("position is valid !"))
-        {
+        while nl_pos_val < desc.inbuf.len() && isnewl!(desc.inbuf.as_bytes()[nl_pos_val] as char) {
             nl_pos_val += 1;
         }
 
@@ -1656,7 +1697,7 @@ fn process_input(descs: &mut DescriptorDepot, d_id: DescriptorId) -> Result<bool
         read_point = nl_pos_val;
         nl_pos = None;
         for i in read_point..desc.inbuf.len() {
-            if isnewl!(desc.inbuf.chars().nth(i).expect("position is valid !")) {
+            if isnewl!(desc.inbuf.as_bytes()[i] as char) {
                 nl_pos = Some(i);
                 break;
             }
@@ -1729,9 +1770,11 @@ impl Game {
         let desc = self.descriptors.get_mut(d_id);
 
         if let Some(ConnectionType::Telnet(ref mut stream)) = desc.connection {
-            stream
-                .shutdown(Shutdown::Both)
-                .expect("SYSERR while closing socket");
+            if let Err(err) = stream.shutdown(Shutdown::Both) {
+                if err.kind() != ErrorKind::NotConnected {
+                    warn!("Error shutting down socket: {}", err);
+                }
+            }
         }
         desc.flush_queues();
 
@@ -1749,9 +1792,6 @@ impl Game {
         let desc = self.descriptors.get_mut(d_id);
         match desc.character {
             Some(character_id) => {
-                /* If we're switched, this resets the mobile taken. */
-                chars.get_mut(character_id).desc = None;
-
                 match desc.state() {
                     ConPlaying | ConDisconnect => {
                         let original = desc.original;
@@ -1769,6 +1809,17 @@ impl Game {
                             None,
                             TO_ROOM,
                         );
+                        // A switched player's original body has no descriptor.
+                        // Attach this descriptor temporarily so save_char can
+                        // record the player and connection host before teardown.
+                        let original_desc = chars.get(link_challenged_id).desc;
+                        if original_desc.is_none() {
+                            chars.get_mut(link_challenged_id).desc = Some(d_id);
+                        }
+                        let player = chars.get(link_challenged_id);
+                        if !player.is_npc() && player.plr_flagged(PLR_CRASH) {
+                            crash_crashsave(chars, db, objs, link_challenged_id);
+                        }
                         save_char(
                             &mut self.descriptors,
                             db,
@@ -1777,6 +1828,10 @@ impl Game {
                             objs,
                             link_challenged_id,
                         );
+                        if link_challenged_id != character_id {
+                            chars.get_mut(link_challenged_id).desc = original_desc;
+                        }
+                        chars.get_mut(character_id).desc = None;
                         self.mudlog(
                             chars,
                             DisplayMode::Normal,
@@ -1793,6 +1848,7 @@ impl Game {
                         );
                     }
                     _ => {
+                        chars.get_mut(character_id).desc = None;
                         let name = chars.get(character_id).get_name();
                         self.mudlog(
                             chars,
