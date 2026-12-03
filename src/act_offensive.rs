@@ -802,6 +802,35 @@ pub fn do_bash(
     ch.set_wait_state((PULSE_VIOLENCE * 2) as i32);
 }
 
+#[cfg(test)]
+thread_local! {
+    static RESCUE_ROLL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_rescue_roll<T>(roll: u32, f: impl FnOnce() -> T) -> T {
+    assert!((1..=101).contains(&roll));
+    struct ResetRoll;
+    impl Drop for ResetRoll {
+        fn drop(&mut self) {
+            RESCUE_ROLL.with(|value| value.set(None));
+        }
+    }
+    RESCUE_ROLL.with(|value| assert!(value.replace(Some(roll)).is_none()));
+    let _reset = ResetRoll;
+    let result = f();
+    RESCUE_ROLL.with(|value| assert!(value.get().is_none(), "rescue roll was not used"));
+    result
+}
+
+fn rescue_roll() -> u32 {
+    #[cfg(test)]
+    if let Some(roll) = RESCUE_ROLL.with(|value| value.take()) {
+        return roll;
+    }
+    rand_number(1, 101)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn do_rescue(
     game: &mut Game,
@@ -886,7 +915,7 @@ pub fn do_rescue(
         );
         return;
     }
-    let percent = rand_number(1, 101); /* 101% is a complete failure */
+    let percent = rescue_roll(); /* 101% is a complete failure */
     let prob = ch.get_skill(SKILL_RESCUE);
 
     if percent > prob as u32 {

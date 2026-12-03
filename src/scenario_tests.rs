@@ -3,6 +3,7 @@ use super::*;
 use crate::db::{save_char, store_to_char};
 use crate::depot::{CharId, ObjId};
 use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, Seek, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -188,6 +189,101 @@ fn add_player(world: &mut TestWorld, name: &str, room: RoomRnum) -> (CharId, Des
         .db
         .char_to_room(&mut world.chars, &world.objs, player, room);
     (player, descriptor)
+}
+
+#[test]
+fn combat_messages_load_comments_types_and_variants() {
+    let mut world = TestWorld::new();
+    let (_temp, mut file) = TempPlayerFile::new();
+    writeln!(file, "* initial comment\n\n* another comment").unwrap();
+    for (attack, label) in [(5, "first"), (6, "second"), (5, "third")] {
+        writeln!(file, "M\n{attack}").unwrap();
+        for field in 0..12 {
+            writeln!(file, "{label} {field}").unwrap();
+        }
+        writeln!(file, "\n* between records").unwrap();
+    }
+    file.rewind().unwrap();
+    world.db.load_messages_from(BufReader::new(file));
+
+    let first = world
+        .db
+        .fight_messages
+        .iter()
+        .find(|list| list.a_type == 5)
+        .expect("attack 5");
+    assert_eq!(first.messages.len(), 2);
+    assert_eq!(first.messages[0].die_msg.attacker_msg.as_ref(), "first 0\n");
+    assert_eq!(first.messages[1].hit_msg.attacker_msg.as_ref(), "third 6\n");
+    let second = world
+        .db
+        .fight_messages
+        .iter()
+        .find(|list| list.a_type == 6)
+        .expect("attack 6");
+    assert_eq!(second.messages.len(), 1);
+    assert_eq!(second.messages[0].god_msg.room_msg.as_ref(), "second 11\n");
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .unwrap();
+    let result = crate::fight::skill_message(
+        &mut world.game.descriptors,
+        &world.chars,
+        &world.db,
+        &world.objs,
+        1,
+        world.chars.get(world.player),
+        world.chars.get(guard),
+        6,
+    );
+    assert_eq!(result, 1);
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(output.contains("second 6"), "{output:?}");
+
+    for (roll, expected) in [(1, "first 6"), (2, "third 6")] {
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        let result = crate::fight::with_message_roll(roll, || {
+            crate::fight::skill_message(
+                &mut world.game.descriptors,
+                &world.chars,
+                &world.db,
+                &world.objs,
+                1,
+                world.chars.get(world.player),
+                world.chars.get(guard),
+                5,
+            )
+        });
+        assert_eq!(result, 1);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(output.contains(expected), "{output:?}");
+    }
+}
+
+#[test]
+fn bundled_combat_messages_load_multiple_attack_types() {
+    let mut world = TestWorld::new();
+    let file = File::open("lib/misc/messages").expect("open bundled combat messages");
+    world.db.load_messages_from(BufReader::new(file));
+
+    assert!(world.db.fight_messages.len() > 10);
+    assert!(world
+        .db
+        .fight_messages
+        .iter()
+        .all(|list| !list.messages.is_empty()));
+    assert!(world
+        .db
+        .fight_messages
+        .iter()
+        .any(|list| list.a_type == crate::spells::SKILL_BASH));
 }
 
 #[test]
@@ -773,6 +869,774 @@ fn changing_container_owner_updates_all_nested_objects() {
     for id in [bag, pouch, world.key] {
         assert_eq!(world.objs.get(id).carried_by, None);
     }
+}
+
+fn rescue_world() -> (TestWorld, CharId, CharId) {
+    let mut world = TestWorld::new();
+    let (bob, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bob).set_max_hit(100);
+    world.chars.get_mut(bob).set_hit(100);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_skill(crate::spells::SKILL_RESCUE, 50);
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.chars.get_mut(guard).set_max_hit(100);
+    world.chars.get_mut(guard).set_hit(100);
+    (world, bob, guard)
+}
+
+#[test]
+fn successful_rescue_redirects_the_attacker() {
+    let (mut world, bob, guard) = rescue_world();
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, bob, guard);
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, guard, bob);
+
+    let output = crate::act_offensive::with_rescue_roll(50, || world.command("rescue Bob"));
+
+    assert!(output.contains("Banzai!  To the rescue"), "{output:?}");
+    assert_eq!(world.chars.get(bob).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).get_pos(), Position::Standing);
+    assert_eq!(
+        world.chars.get(bob).get_wait_state(),
+        (2 * PULSE_VIOLENCE) as i32
+    );
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_pos(), Position::Fighting);
+    assert_eq!(world.chars.get(guard).get_pos(), Position::Fighting);
+    assert_eq!(world.db.combat_list.len(), 2);
+    assert!(world.db.combat_list.contains(&world.player));
+    assert!(world.db.combat_list.contains(&guard));
+}
+
+#[test]
+fn rescue_redirects_one_attacker_when_ally_has_two() {
+    let (mut world, bob, guard) = rescue_world();
+    let mut raider = CharData::default();
+    raider.player.name = Rc::from("raider");
+    raider.player.short_descr = Rc::from("a raider");
+    raider.set_mob_flags_bit(MOB_ISNPC);
+    raider.set_pos(Position::Standing);
+    raider.set_max_hit(100);
+    raider.set_hit(100);
+    let raider = world.chars.push(raider);
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, raider, 0);
+    world.game.set_fighting(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        bob,
+        raider,
+    );
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, guard, bob);
+    world.game.set_fighting(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        raider,
+        bob,
+    );
+
+    let output = crate::act_offensive::with_rescue_roll(50, || world.command("rescue Bob"));
+
+    assert!(output.contains("Banzai!  To the rescue"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(bob).fighting_id(), Some(raider));
+    assert_eq!(world.chars.get(raider).fighting_id(), Some(bob));
+    assert_eq!(world.chars.get(bob).get_pos(), Position::Fighting);
+    assert_eq!(
+        world.chars.get(bob).get_wait_state(),
+        (2 * PULSE_VIOLENCE) as i32
+    );
+    assert_eq!(world.db.combat_list.len(), 4);
+    for id in [world.player, bob, guard, raider] {
+        assert_eq!(
+            world
+                .db
+                .combat_list
+                .iter()
+                .filter(|&&fighter| fighter == id)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn rescuing_while_fighting_changes_only_the_rescuers_target() {
+    let (mut world, bob, guard) = rescue_world();
+    let mut raider = CharData::default();
+    raider.player.name = Rc::from("raider");
+    raider.player.short_descr = Rc::from("a raider");
+    raider.set_mob_flags_bit(MOB_ISNPC);
+    raider.set_pos(Position::Standing);
+    raider.set_max_hit(100);
+    raider.set_hit(100);
+    let raider = world.chars.push(raider);
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, raider, 0);
+    for (fighter, opponent) in [
+        (world.player, raider),
+        (raider, world.player),
+        (bob, guard),
+        (guard, bob),
+    ] {
+        world.game.set_fighting(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            fighter,
+            opponent,
+        );
+    }
+
+    let output = crate::act_offensive::with_rescue_roll(50, || world.command("rescue Bob"));
+
+    assert!(output.contains("Banzai!  To the rescue"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(raider).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(bob).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).get_pos(), Position::Standing);
+    assert_eq!(
+        world.chars.get(bob).get_wait_state(),
+        (2 * PULSE_VIOLENCE) as i32
+    );
+    assert_eq!(world.db.combat_list.len(), 3);
+    for id in [world.player, guard, raider] {
+        assert_eq!(
+            world
+                .db
+                .combat_list
+                .iter()
+                .filter(|&&fighter| fighter == id)
+                .count(),
+            1
+        );
+    }
+    assert!(!world.db.combat_list.contains(&bob));
+}
+
+#[test]
+fn failed_rescue_preserves_combat_targets() {
+    let (mut world, bob, guard) = rescue_world();
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, bob, guard);
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, guard, bob);
+    let combat_before = world.db.combat_list.clone();
+    let output = crate::act_offensive::with_rescue_roll(51, || world.command("rescue Bob"));
+
+    assert!(output.contains("You fail the rescue!"), "{output:?}");
+    assert_eq!(world.chars.get(bob).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(bob));
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).get_wait_state(), 0);
+    assert_eq!(world.db.combat_list, combat_before);
+}
+
+#[test]
+fn rescue_roll_of_101_fails_at_maximum_skill() {
+    let (mut world, bob, guard) = rescue_world();
+    world
+        .chars
+        .get_mut(world.player)
+        .set_skill(crate::spells::SKILL_RESCUE, 100);
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, bob, guard);
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, guard, bob);
+    let combat_before = world.db.combat_list.clone();
+
+    let output = crate::act_offensive::with_rescue_roll(101, || world.command("rescue Bob"));
+
+    assert!(output.contains("You fail the rescue!"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(bob));
+    assert_eq!(world.chars.get(bob).get_wait_state(), 0);
+    assert_eq!(world.db.combat_list, combat_before);
+}
+
+#[test]
+fn rescue_reports_when_ally_has_no_attacker() {
+    let (mut world, bob, guard) = rescue_world();
+    let output = world.command("rescue Bob");
+
+    assert!(output.contains("But nobody is fighting"), "{output:?}");
+    assert_eq!(world.chars.get(bob).fighting_id(), None);
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).get_wait_state(), 0);
+    assert!(world.db.combat_list.is_empty());
+}
+
+#[test]
+fn rescue_rejects_the_character_the_player_is_attacking() {
+    let (mut world, _, guard) = rescue_world();
+    world.game.set_fighting(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        guard,
+    );
+    world.game.set_fighting(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        guard,
+        world.player,
+    );
+    let combat_before = world.db.combat_list.clone();
+    let player_health = world.chars.get(world.player).get_hit();
+    let guard_health = world.chars.get(guard).get_hit();
+
+    let output = world.command("rescue guard");
+
+    assert!(
+        output.contains("How can you rescue someone you are trying to kill?"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_pos(), Position::Fighting);
+    assert_eq!(world.chars.get(guard).get_pos(), Position::Fighting);
+    assert_eq!(world.chars.get(world.player).get_hit(), player_health);
+    assert_eq!(world.chars.get(guard).get_hit(), guard_health);
+    assert_eq!(world.chars.get(guard).get_wait_state(), 0);
+    assert_eq!(world.db.combat_list, combat_before);
+}
+
+#[test]
+fn direct_player_damage_marks_killer_and_does_not_hurt_victim() {
+    let (mut world, bob, guard) = rescue_world();
+    world.game.set_fighting(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        guard,
+    );
+    world
+        .game
+        .set_fighting(&mut world.chars, &mut world.db, &mut world.objs, bob, guard);
+    assert!(!world.chars.get(world.player).plr_flagged(PLR_KILLER));
+
+    let damage = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        bob,
+        10,
+        crate::spells::SKILL_BASH,
+    );
+
+    assert!(world.chars.get(world.player).plr_flagged(PLR_KILLER));
+    assert_eq!(damage, 0);
+    assert_eq!(world.chars.get(bob).get_hit(), 100);
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(bob).fighting_id(), Some(guard));
+}
+
+#[test]
+fn killer_flag_blocks_damage_to_others_but_not_to_self() {
+    let (mut world, _, guard) = rescue_world();
+    world
+        .chars
+        .get_mut(world.player)
+        .set_plr_flag_bit(PLR_KILLER);
+    let damage_to_guard = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        guard,
+        10,
+        crate::spells::SKILL_BASH,
+    );
+    assert_eq!(damage_to_guard, 0);
+    assert_eq!(world.chars.get(guard).get_hit(), 100);
+
+    let self_damage = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        world.player,
+        10,
+        crate::spells::SKILL_BASH,
+    );
+    assert_eq!(self_damage, 10);
+    assert_eq!(world.chars.get(world.player).get_hit(), 90);
+}
+
+#[test]
+fn hit_does_not_attack_characters_in_other_rooms() {
+    for situation in 0..3 {
+        let mut world = TestWorld::new();
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .expect("guard in the starting room");
+        world.chars.get_mut(guard).set_max_hit(100);
+        world.chars.get_mut(guard).set_hit(100);
+        let other_target = if situation == 2 {
+            let (bob, _) = add_player(&mut world, "Bob", 0);
+            Some(bob)
+        } else {
+            None
+        };
+        let initial_target = if situation == 1 {
+            Some(guard)
+        } else {
+            other_target
+        };
+        if let Some(target) = initial_target {
+            world.game.set_fighting(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                world.player,
+                target,
+            );
+        }
+        world
+            .db
+            .char_from_room(&world.objs, world.chars.get_mut(guard));
+        world
+            .db
+            .char_to_room(&mut world.chars, &world.objs, guard, 1);
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+
+        world.game.hit(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            guard,
+            crate::spells::TYPE_UNDEFINED,
+        );
+
+        assert_eq!(
+            world.chars.get(guard).get_hit(),
+            100,
+            "situation {situation}"
+        );
+        assert_eq!(
+            world.chars.get(guard).fighting_id(),
+            None,
+            "situation {situation}"
+        );
+        assert_eq!(world.chars.get(guard).get_pos(), Position::Standing);
+        assert_eq!(
+            world.chars.get(world.player).fighting_id(),
+            other_target,
+            "situation {situation}"
+        );
+        assert_eq!(
+            world.db.combat_list.contains(&world.player),
+            other_target.is_some()
+        );
+        assert!(!world.db.combat_list.contains(&guard));
+        assert!(world
+            .game
+            .descriptors
+            .get(world.descriptor)
+            .output
+            .is_empty());
+    }
+}
+
+#[test]
+fn lethal_self_damage_creates_one_corpse_and_schedules_extraction() {
+    let mut world = TestWorld::new();
+    world.chars.get_mut(world.player).set_hit(1);
+
+    let result = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        world.player,
+        12,
+        crate::spells::SKILL_BASH,
+    );
+
+    assert_eq!(result, -1);
+    assert_eq!(world.chars.get(world.player).get_pos(), Position::Dead);
+    assert!(world.chars.get(world.player).plr_flagged(PLR_NOTDEADYET));
+    assert_eq!(world.db.extractions_pending, 1);
+    let corpses = world.db.world[0]
+        .contents
+        .iter()
+        .filter(|&&id| world.objs.get(id).short_description.as_ref() == "the corpse of Alice")
+        .count();
+    assert_eq!(corpses, 1);
+    assert_eq!(
+        world.game.damage(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            world.player,
+            12,
+            crate::spells::SKILL_BASH,
+        ),
+        -1
+    );
+    assert_eq!(world.db.extractions_pending, 1);
+    assert_eq!(
+        world.db.world[0]
+            .contents
+            .iter()
+            .filter(|&&id| world.objs.get(id).short_description.as_ref() == "the corpse of Alice")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn lethal_damage_to_linkless_player_creates_corpse_and_schedules_extraction() {
+    let (mut world, bob, guard) = rescue_world();
+    world.chars.get_mut(bob).desc = None;
+    world.chars.get_mut(bob).set_hit(1);
+
+    let result = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        guard,
+        bob,
+        12,
+        crate::spells::SKILL_BASH,
+    );
+
+    assert_eq!(result, -1);
+    assert_eq!(world.chars.get(bob).get_pos(), Position::Dead);
+    assert!(world.chars.get(bob).plr_flagged(PLR_NOTDEADYET));
+    assert_eq!(world.db.extractions_pending, 1);
+    assert!(world.db.world[0].contents.iter().any(|&id| world
+        .objs
+        .get(id)
+        .short_description
+        .as_ref()
+        == "the corpse of Bob"));
+}
+
+#[test]
+fn npc_experience_changes_once_without_player_leveling_rules() {
+    for (initial, change, expected) in [
+        (1_000, 150, 1_150),
+        (1_000, -30, 970),
+        (0, -5, -5),
+        (1_000, 0, 1_000),
+    ] {
+        let mut world = TestWorld::new();
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .expect("guard in the starting room");
+        world.chars.get_mut(guard).set_level(10);
+        world.chars.get_mut(guard).set_exp(initial);
+
+        crate::limits::gain_exp(
+            guard,
+            change,
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+
+        assert_eq!(
+            world.chars.get(guard).get_exp(),
+            expected,
+            "change {change}"
+        );
+        assert_eq!(world.chars.get(guard).get_level(), 10, "change {change}");
+    }
+}
+
+#[test]
+fn condition_warnings_are_sent_only_when_a_condition_reaches_zero() {
+    let mut world = TestWorld::new();
+    let condition = crate::structs::FULL;
+    world.chars.get_mut(world.player).set_cond(condition, 2);
+    crate::limits::gain_condition(
+        &mut world.game.descriptors,
+        world.chars.get_mut(world.player),
+        condition,
+        -1,
+    );
+    assert!(world
+        .game
+        .descriptors
+        .get(world.descriptor)
+        .output
+        .is_empty());
+    crate::limits::gain_condition(
+        &mut world.game.descriptors,
+        world.chars.get_mut(world.player),
+        condition,
+        -1,
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(output.contains("You are hungry."), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_cond(condition), 0);
+}
+
+#[test]
+fn poison_reduces_npc_regeneration() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .unwrap();
+    world.chars.get_mut(guard).set_level(12);
+    let guard = world.chars.get_mut(guard);
+    assert_eq!(
+        (
+            crate::limits::hit_gain(guard),
+            crate::limits::mana_gain(guard),
+            crate::limits::move_gain(guard)
+        ),
+        (12, 12, 12)
+    );
+    guard.set_aff_flags_bits(AffectFlags::POISON);
+    assert_eq!(
+        (
+            crate::limits::hit_gain(guard),
+            crate::limits::mana_gain(guard),
+            crate::limits::move_gain(guard)
+        ),
+        (3, 3, 3)
+    );
+}
+
+#[test]
+fn decaying_corpse_drops_its_contents_in_the_room() {
+    for carried in [false, true] {
+        let mut world = TestWorld::new();
+        let mut corpse = ObjData {
+            item_number: -1,
+            ..ObjData::default()
+        };
+        corpse.set_in_room(NOWHERE);
+        corpse.set_obj_type(ItemType::Container);
+        corpse.set_obj_val(3, 1);
+        corpse.set_obj_timer(1);
+        corpse.set_obj_weight(10);
+        let corpse = world.objs.push(corpse);
+        world.db.object_list.push(corpse);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        world.objs.get_mut(world.key).set_in_room(NOWHERE);
+        crate::handler::obj_to_obj(&mut world.chars, &mut world.objs, world.key, corpse);
+        if carried {
+            crate::handler::obj_to_char(
+                world.objs.get_mut(corpse),
+                world.chars.get_mut(world.player),
+            );
+        } else {
+            world.db.obj_to_room(world.objs.get_mut(corpse), 0);
+        }
+
+        world.game.point_update(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+
+        assert!(
+            world.db.world[0].contents.contains(&world.key),
+            "carried: {carried}"
+        );
+        assert_eq!(world.objs.get(world.key).in_obj, None);
+        assert_eq!(world.objs.get(world.key).in_room(), 0);
+        assert!(!world.db.object_list.contains(&corpse));
+        assert!(!world.chars.get(world.player).carrying.contains(&corpse));
+        assert_eq!(world.chars.get(world.player).is_carrying_w(), 0);
+    }
+}
+
+#[test]
+fn decaying_nested_corpse_preserves_loot_and_container_weights() {
+    for carried in [false, true] {
+        let mut world = TestWorld::new();
+        let mut bag = ObjData {
+            item_number: -1,
+            ..ObjData::default()
+        };
+        bag.set_in_room(NOWHERE);
+        bag.set_obj_type(ItemType::Container);
+        bag.set_obj_weight(5);
+        let bag = world.objs.push(bag);
+        let mut pouch = ObjData {
+            item_number: -1,
+            ..ObjData::default()
+        };
+        pouch.set_in_room(NOWHERE);
+        pouch.set_obj_type(ItemType::Container);
+        pouch.set_obj_weight(3);
+        let pouch = world.objs.push(pouch);
+        let mut corpse = ObjData {
+            item_number: -1,
+            ..ObjData::default()
+        };
+        corpse.set_in_room(NOWHERE);
+        corpse.set_obj_type(ItemType::Container);
+        corpse.set_obj_val(3, 1);
+        corpse.set_obj_timer(1);
+        corpse.set_obj_weight(10);
+        let corpse = world.objs.push(corpse);
+        world.db.object_list.push(corpse);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        world.objs.get_mut(world.key).set_in_room(NOWHERE);
+        for (item, container) in [(world.key, corpse), (corpse, pouch), (pouch, bag)] {
+            crate::handler::obj_to_obj(&mut world.chars, &mut world.objs, item, container);
+        }
+        if carried {
+            crate::handler::obj_to_char(world.objs.get_mut(bag), world.chars.get_mut(world.player));
+        } else {
+            world.db.obj_to_room(world.objs.get_mut(bag), 0);
+        }
+        assert_eq!(world.objs.get(corpse).get_obj_weight(), 11);
+        assert_eq!(world.objs.get(pouch).get_obj_weight(), 14);
+        assert_eq!(world.objs.get(bag).get_obj_weight(), 19);
+
+        world.game.point_update(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+
+        assert!(!world.db.object_list.contains(&corpse));
+        assert_eq!(world.objs.get(pouch).contains, vec![world.key]);
+        assert_eq!(world.objs.get(world.key).in_obj, Some(pouch));
+        assert_eq!(world.objs.get(pouch).in_obj, Some(bag));
+        assert_eq!(world.objs.get(world.key).get_obj_weight(), 1);
+        assert_eq!(world.objs.get(pouch).get_obj_weight(), 4);
+        assert_eq!(world.objs.get(bag).get_obj_weight(), 9);
+        assert_eq!(
+            world.chars.get(world.player).is_carrying_w(),
+            if carried { 9 } else { 0 }
+        );
+        assert_eq!(
+            world.objs.get(bag).carried_by,
+            if carried { Some(world.player) } else { None }
+        );
+        assert_eq!(world.db.world[0].contents.contains(&bag), !carried);
+    }
+}
+
+#[test]
+fn titles_distinguish_default_and_empty_and_fit_the_storage_limit() {
+    let mut world = TestWorld::new();
+    let player = world.chars.get_mut(world.player);
+    player.set_class(Class::Warrior);
+    player.set_level(2);
+    crate::limits::set_title(player, None);
+    assert_eq!(
+        player.get_title().as_ref(),
+        crate::class::title_male(Class::Warrior, 2)
+    );
+
+    crate::limits::set_title(player, Some(""));
+    assert_eq!(player.get_title().as_ref(), "");
+    let long_ascii = "x".repeat(MAX_TITLE_LENGTH + 1);
+    crate::limits::set_title(player, Some(&long_ascii));
+    assert_eq!(player.get_title().as_ref(), "x".repeat(MAX_TITLE_LENGTH));
+    let multibyte = format!("{}é", "x".repeat(MAX_TITLE_LENGTH - 1));
+    crate::limits::set_title(player, Some(&multibyte));
+    assert_eq!(
+        player.get_title().as_ref(),
+        "x".repeat(MAX_TITLE_LENGTH - 1)
+    );
+    assert!(player.get_title().len() <= MAX_TITLE_LENGTH);
+}
+
+#[test]
+fn gaining_one_level_updates_the_default_title() {
+    let mut world = TestWorld::new();
+    let player = world.chars.get_mut(world.player);
+    player.set_class(Class::Warrior);
+    player.set_level(1);
+    player.set_pfilepos(-1);
+    player.set_title(Some(Rc::from("old title")));
+    player.set_exp(crate::class::level_exp(Class::Warrior, 2) - 1);
+
+    crate::limits::gain_exp(
+        world.player,
+        1,
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+
+    assert_eq!(world.chars.get(world.player).get_level(), 2);
+    assert_eq!(
+        world.chars.get(world.player).get_title().as_ref(),
+        crate::class::title_male(Class::Warrior, 2)
+    );
+}
+
+#[test]
+fn ordinary_experience_does_not_change_immortal_experience() {
+    let mut world = TestWorld::new();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    world.chars.get_mut(world.player).set_exp(1_000);
+
+    crate::limits::gain_exp(
+        world.player,
+        100,
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+
+    assert_eq!(world.chars.get(world.player).get_exp(), 1_000);
 }
 
 #[test]
@@ -1656,6 +2520,11 @@ fn identical_inventory_items_keep_distinct_saved_properties() {
 }
 
 #[test]
+fn idle_player_is_saved_and_moved_to_void_after_combat_cleanup() {
+    run_isolated_rent_test("idle_void");
+}
+
+#[test]
 fn database_cleanup_handles_mobile_prototype_effects() {
     run_isolated_rent_test("cleanup_effects");
 }
@@ -1797,6 +2666,99 @@ fn isolated_inventory_worker() {
         fs::read(path.join(".mud-r-rent-test")).unwrap(),
         b"isolated fixture"
     );
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("idle_void") {
+        let mut world = TestWorld::new();
+        let (_player_file, file) = TempPlayerFile::new();
+        world.db.player_fl = Some(file);
+        world.chars.get_mut(world.player).set_pfilepos(0);
+        world.chars.get_mut(world.player).set_was_in(NOWHERE);
+        world.chars.get_mut(world.player).char_specials.timer = crate::config::IDLE_VOID - 1;
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .unwrap();
+        world.chars.get_mut(guard).set_max_hit(100);
+        world.chars.get_mut(guard).set_hit(100);
+        world.db.character_list.push(world.player);
+        world.game.set_fighting(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            world.player,
+            guard,
+        );
+        world.game.set_fighting(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            guard,
+            world.player,
+        );
+
+        world.game.point_update(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+        assert_eq!(
+            world.chars.get(world.player).char_specials.timer,
+            crate::config::IDLE_VOID
+        );
+        assert_eq!(world.chars.get(world.player).in_room(), 0);
+        assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+        assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+        assert_eq!(
+            world
+                .db
+                .player_fl
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        world.game.point_update(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+        assert_eq!(world.chars.get(world.player).in_room(), 1);
+        assert_eq!(world.chars.get(world.player).get_was_in(), 0);
+        assert!(!world.db.world[0].peoples.contains(&world.player));
+        assert!(world.db.world[1].peoples.contains(&world.player));
+        assert_eq!(world.chars.get(world.player).fighting_id(), None);
+        assert_eq!(world.chars.get(guard).fighting_id(), None);
+        assert_eq!(world.chars.get(world.player).get_pos(), Position::Standing);
+        assert_eq!(world.chars.get(guard).get_pos(), Position::Standing);
+        assert!(world.db.combat_list.is_empty());
+        assert!(
+            world
+                .db
+                .player_fl
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len()
+                > 0
+        );
+        let mut crash_path = String::new();
+        assert!(crate::util::get_filename(
+            &mut crash_path,
+            crate::util::FileType::Crash,
+            "Alice"
+        ));
+        assert!(fs::metadata(crash_path).unwrap().len() > 0);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(output.contains("pulled into a void"), "{output:?}");
+        return;
+    }
 
     if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("cleanup_effects") {
         let mut world = TestWorld::new();

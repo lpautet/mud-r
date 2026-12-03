@@ -11,7 +11,7 @@
 
 use log::error;
 use std::cmp::{max, min};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader};
 use std::rc::Rc;
 
@@ -181,13 +181,17 @@ impl DB {
             .unwrap_or_else(|_| {
                 panic!("SYSERR: Error #1 reading combat message file{}", MESS_FILE)
             });
-        let mut reader = BufReader::new(fl);
+        self.load_messages_from(BufReader::new(fl));
+    }
+
+    pub(crate) fn load_messages_from(&mut self, mut reader: BufReader<File>) {
         let mut buf = String::new();
         let mut r = reader.read_line(&mut buf).unwrap_or_else(|_| {
             panic!("SYSERR: Error #2 reading combat message file{}", MESS_FILE)
         });
 
         while r != 0 && (buf.starts_with('\n') || buf.starts_with('*')) {
+            buf.clear();
             r = reader.read_line(&mut buf).unwrap_or_else(|_| {
                 panic!("SYSERR: Error #3 reading combat message file{}", MESS_FILE)
             });
@@ -245,11 +249,13 @@ impl DB {
             };
             ml.messages.push(msg);
 
+            buf.clear();
             let mut r = reader.read_line(&mut buf).unwrap_or_else(|_| {
                 panic!("SYSERR: Error #6 reading combat message file{}", MESS_FILE)
             });
 
             while r != 0 && (buf.starts_with('\n') || buf.starts_with('*')) {
+                buf.clear();
                 r = reader.read_line(&mut buf).unwrap_or_else(|_| {
                     panic!("SYSERR: Error #7 reading combat message file{}", MESS_FILE)
                 });
@@ -843,6 +849,38 @@ pub fn dam_message(
  *  message for doing damage with a spell or skill
  *  C3.0: Also used for weapon damage on miss and death blows
  */
+#[cfg(test)]
+thread_local! {
+    static MESSAGE_ROLL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_message_roll<T>(roll: usize, f: impl FnOnce() -> T) -> T {
+    struct ResetRoll;
+    impl Drop for ResetRoll {
+        fn drop(&mut self) {
+            MESSAGE_ROLL.with(|value| value.set(None));
+        }
+    }
+    MESSAGE_ROLL.with(|value| {
+        assert!(value.get().is_none());
+        value.set(Some(roll));
+    });
+    let _reset = ResetRoll;
+    let result = f();
+    MESSAGE_ROLL.with(|value| assert!(value.get().is_none(), "message roll was not used"));
+    result
+}
+
+fn choose_message_index(count: usize) -> usize {
+    #[cfg(test)]
+    if let Some(roll) = MESSAGE_ROLL.with(|value| value.take()) {
+        assert!((1..=count).contains(&roll));
+        return roll - 1;
+    }
+    (dice(1, count as i32) - 1) as usize
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn skill_message(
     descs: &mut DescriptorDepot,
@@ -858,8 +896,8 @@ pub fn skill_message(
     let weap = weap_id.map(|id| objs.get(id));
 
     for i in 0..db.fight_messages.len() {
-        if db.fight_messages[i].a_type == attacktype {
-            let nr = dice(1, db.fight_messages[i].messages.len() as i32) as usize;
+        if db.fight_messages[i].a_type == attacktype && !db.fight_messages[i].messages.is_empty() {
+            let nr = choose_message_index(db.fight_messages[i].messages.len());
 
             if !vict.is_npc() && vict.get_level() >= LVL_IMMORT {
                 let attacker_msg: &Rc<str> =
@@ -1147,7 +1185,7 @@ impl Game {
         }
 
         /* Check for PK if this is not a PK MUD */
-        if PK_ALLOWED {
+        if !PK_ALLOWED {
             check_killer(chid, victim_id, self, chars, db);
             let ch = chars.get(chid);
             if ch.plr_flagged(PLR_KILLER) && chid != victim_id {
@@ -1377,15 +1415,14 @@ impl Game {
 
         /* Uh oh.  Victim died. */
         let victim = chars.get(victim_id);
-        if victim.get_pos() == Position::Dead
-            && chid != victim_id
-            && (victim.is_npc() || victim.desc.is_some())
-        {
-            let ch = chars.get(chid);
-            if ch.aff_flagged(AffectFlags::GROUP) {
-                group_gain(chid, victim_id, self, chars, db, texts, objs);
-            } else {
-                solo_gain(chid, victim_id, self, chars, db, texts, objs);
+        if victim.get_pos() == Position::Dead {
+            if chid != victim_id && (victim.is_npc() || victim.desc.is_some()) {
+                let ch = chars.get(chid);
+                if ch.aff_flagged(AffectFlags::GROUP) {
+                    group_gain(chid, victim_id, self, chars, db, texts, objs);
+                } else {
+                    solo_gain(chid, victim_id, self, chars, db, texts, objs);
+                }
             }
             let victim = chars.get(victim_id);
             if !victim.is_npc() {
@@ -1455,8 +1492,10 @@ impl Game {
         let wielded = ch.get_eq(WEAR_WIELD);
 
         /* Do some sanity checking, in case someone flees, etc. */
-        if ch.in_room() != victim.in_room() && ch.fighting_id() == Some(victim_id) {
-            db.stop_fighting(chars.get_mut(chid));
+        if ch.in_room() != victim.in_room() {
+            if ch.fighting_id() == Some(victim_id) {
+                db.stop_fighting(chars.get_mut(chid));
+            }
             return;
         }
 
