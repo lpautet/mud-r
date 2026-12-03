@@ -744,11 +744,11 @@ pub fn obj_to_obj(chars: &mut CharDepot, objs: &mut ObjDepot, oid: ObjId, oid_to
     objs.get_mut(oid).in_obj = Some(oid_to);
     let obj_weight = objs.get(oid).get_obj_weight();
 
-    let mut tmp_oid = oid;
+    let mut tmp_oid = oid_to;
     loop {
         let tmp_obj = objs.get_mut(tmp_oid);
         if let Some(in_obj) = tmp_obj.in_obj {
-            tmp_obj.set_obj_weight(obj_weight);
+            tmp_obj.incr_obj_weight(obj_weight);
             tmp_oid = in_obj;
         } else {
             break;
@@ -802,8 +802,8 @@ pub(crate) fn obj_from_obj(chars: &mut CharDepot, objs: &mut ObjDepot, oid: ObjI
 pub fn object_list_new_owner(objs: &mut ObjDepot, oid: ObjId, chid: Option<CharId>) {
     for o in objs.get(oid).contains.clone() {
         object_list_new_owner(objs, o, chid);
-        objs.get_mut(oid).carried_by = chid;
     }
+    objs.get_mut(oid).carried_by = chid;
 }
 impl DB {
     /* Extract an object from the world */

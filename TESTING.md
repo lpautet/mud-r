@@ -3,7 +3,21 @@
 Run `cargo test --locked -j 1 -- --test-threads=1` from the repository root.
 The small in-memory scenario world exercises commands and player-record persistence
 without starting a network listener or touching `lib` or real player files. Its
-player-file test uses a unique temporary file. Scenarios cover movement, object
+player-file test uses a unique temporary file. A combat scenario checks that an
+opening attack puts both the player and guard in combat, whether it hits or misses.
+Assist scenarios cover joining an ally’s fight, finding an attacker, and the absence
+of an opponent, and protect against attacking another player by accident. A bash
+scenario checks the guaranteed failure against a bash-resistant guard. Fixed-damage
+cases check stunned, incapacitated, and mortally wounded combatants. A lethal
+attack checks corpse loot and deferred combat cleanup, including recursive item
+ownership transfer. Another checks that equipped weapons move into the corpse and
+can be looted with the expected weight changes. A nested-container scenario
+checks weight propagation when an item is inserted and removed. A command-driven
+scenario checks moving, dropping, and unpacking loaded nested containers. Another
+checks giving a loaded nested container to another player and unpacking it, and
+that container contents count toward the recipient’s weight limit. Other scenarios check that peaceful rooms prevent combat, and that fleeing ends
+combat and the next combat pulse clears the guard.
+Scenarios cover movement, object
 transfers, closed containers, two-sided locked doors, room-local speech between
 multiple players, escaped speech and whisper text, private whispers, gold and item
 transfers including invalid amounts, non-droppable items, carrying limits, and

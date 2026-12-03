@@ -80,21 +80,13 @@ pub fn do_assist(
                 /*
                  * Hit the same enemy the person you're helping is.
                  */
-                let mut opponent_id = None;
-                if helpee.fighting_id().is_some() {
-                    opponent_id = helpee.fighting_id();
-                } else {
-                    for p_id in db.world[ch.in_room() as usize].peoples.iter() {
-                        opponent_id = Some(*p_id);
-
-                        if let Some(f_id) = chars.get(*p_id).fighting_id() {
-                            if f_id == helpee.id() {
-                                opponent_id = Some(f_id);
-                                break;
-                            }
-                        }
-                    }
-                }
+                let opponent_id = helpee.fighting_id().or_else(|| {
+                    db.world[ch.in_room() as usize]
+                        .peoples
+                        .iter()
+                        .copied()
+                        .find(|&id| chars.get(id).fighting_id() == Some(helpee.id()))
+                });
 
                 match opponent_id {
                     None => {
@@ -111,7 +103,7 @@ pub fn do_assist(
                         );
                     }
                     Some(opponent_id)
-                        if can_see(&game.descriptors, chars, db, ch, chars.get(opponent_id)) =>
+                        if !can_see(&game.descriptors, chars, db, ch, chars.get(opponent_id)) =>
                     {
                         act(
                             &mut game.descriptors,
@@ -267,16 +259,12 @@ pub fn do_hit(
                     }
                 }
                 let ch = chars.get(chid);
-                if ch.get_pos() == Position::Standing {
-                    if let Some(fighting_id) = ch.fighting_id() {
-                        if vict_id == fighting_id {
-                            send_to_char(&mut game.descriptors, ch, "You do the best you can!\r\n");
-                        } else {
-                            game.hit(chars, db, texts, objs, chid, vict_id, TYPE_UNDEFINED);
-                            let ch = chars.get_mut(chid);
-                            ch.set_wait_state((PULSE_VIOLENCE + 2) as i32);
-                        }
-                    }
+                if ch.get_pos() == Position::Standing && ch.fighting_id() != Some(vict_id) {
+                    game.hit(chars, db, texts, objs, chid, vict_id, TYPE_UNDEFINED);
+                    let ch = chars.get_mut(chid);
+                    ch.set_wait_state((PULSE_VIOLENCE + 2) as i32);
+                } else {
+                    send_to_char(&mut game.descriptors, ch, "You do the best you can!\r\n");
                 }
             }
         }
