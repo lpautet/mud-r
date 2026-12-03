@@ -642,6 +642,35 @@ fn exits_hide_dark_destination_without_infravision() {
 }
 
 #[test]
+fn autosave_counter_advances_once_per_minute_pulse() {
+    let mut world = TestWorld::new();
+    world.game.heartbeat(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        1,
+    );
+    assert_eq!(world.game.mins_since_crashsave, 0);
+    world.game.heartbeat(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        PULSE_AUTOSAVE,
+    );
+    assert_eq!(world.game.mins_since_crashsave, 1);
+    world.game.heartbeat(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        PULSE_AUTOSAVE + 1,
+    );
+    assert_eq!(world.game.mins_since_crashsave, 1);
+}
+
+#[test]
 fn movement_changes_room_and_reports_blocked_exit() {
     let mut world = TestWorld::new();
     let output = world.command("north");
@@ -762,6 +791,56 @@ fn new_characters_receive_distinct_ids_that_survive_reload() {
         store_to_char(&mut world.texts, &record, &mut player);
         assert_eq!(player.get_idnum(), expected);
     }
+}
+
+#[test]
+fn switched_player_is_saved_when_connection_closes() {
+    let mut world = TestWorld::new();
+    let (temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .set_state(ConState::ConPlaying);
+    world.chars.get_mut(world.player).pfilepos = 0;
+    world.chars.get_mut(world.player).set_level(LVL_IMPL);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_title(Some(Rc::from("Keeper of the Gate")));
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .unwrap();
+    world.command("switch guard");
+    let descriptor = world.game.descriptors.get(world.descriptor);
+    assert_eq!(descriptor.character, Some(guard));
+    assert_eq!(descriptor.original, Some(world.player));
+    world.game.close_socket(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.descriptor,
+    );
+    assert!(world.chars.get(world.player).desc.is_none());
+    assert!(world.chars.get(guard).desc.is_none());
+    let mut db = DB::new(&mut world.texts);
+    db.player_fl = Some(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&temp.0)
+            .unwrap(),
+    );
+    db.create_entry("Alice");
+    let mut record = CharFileU::default();
+    assert_eq!(db.load_char("alice", &mut record), Some(0));
+    let mut restored = CharData::default();
+    store_to_char(&mut world.texts, &record, &mut restored);
+    assert_eq!(restored.get_title().as_ref(), "Keeper of the Gate");
 }
 
 #[test]
