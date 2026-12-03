@@ -23,7 +23,8 @@ use crate::objsave::{crash_crashsave, crash_idlesave, crash_rentsave};
 use crate::spells::{SPELL_POISON, TYPE_SUFFERING};
 use crate::structs::ConState::ConDisconnect;
 use crate::structs::{
-    AffectFlags, CharData, Position, Sex, FULL, LVL_GOD, LVL_IMMORT, LVL_IMPL, NOWHERE, THIRST,
+    AffectFlags, CharData, Position, Sex, FULL, LVL_GOD, LVL_IMMORT, LVL_IMPL, MAX_TITLE_LENGTH,
+    NOWHERE, THIRST,
 };
 use crate::structs::{DRUNK, PLR_WRITING};
 use crate::util::{age, DisplayMode};
@@ -94,9 +95,9 @@ pub fn mana_gain(ch: &CharData) -> u8 {
         if ch.get_cond(FULL) == 0 || ch.get_cond(THIRST) == 0 {
             gain /= 4;
         }
-        if ch.aff_flagged(AffectFlags::POISON) {
-            gain /= 4;
-        }
+    }
+    if ch.aff_flagged(AffectFlags::POISON) {
+        gain /= 4;
     }
     gain
 }
@@ -134,10 +135,9 @@ pub fn hit_gain(ch: &CharData) -> u8 {
         if ch.get_cond(FULL) == 0 || ch.get_cond(THIRST) == 0 {
             gain /= 4;
         }
-
-        if ch.aff_flagged(AffectFlags::POISON) {
-            gain /= 4;
-        }
+    }
+    if ch.aff_flagged(AffectFlags::POISON) {
+        gain /= 4;
     }
     gain
 }
@@ -173,30 +173,26 @@ pub fn move_gain(ch: &CharData) -> u8 {
         if ch.get_cond(FULL) == 0 || ch.get_cond(THIRST) == 0 {
             gain /= 4;
         }
-
-        if ch.aff_flagged(AffectFlags::POISON) {
-            gain /= 4;
-        }
+    }
+    if ch.aff_flagged(AffectFlags::POISON) {
+        gain /= 4;
     }
     gain
 }
 
 pub fn set_title(ch: &mut CharData, title: Option<&str>) {
-    let mut title = title;
-    let use_default_title = if let Some(title) = title {
-        title.is_empty()
-    } else {
-        true
-    };
-    if use_default_title {
+    let title = title.unwrap_or_else(|| {
         if ch.get_sex() == Sex::Female {
-            title = Some(title_female(ch.get_class(), ch.get_level()));
+            title_female(ch.get_class(), ch.get_level())
         } else {
-            title = Some(title_male(ch.get_class(), ch.get_level()));
+            title_male(ch.get_class(), ch.get_level())
         }
+    });
+    let mut end = title.len().min(MAX_TITLE_LENGTH);
+    while !title.is_char_boundary(end) {
+        end -= 1;
     }
-
-    ch.set_title(title.map(Rc::from));
+    ch.set_title(Some(Rc::from(&title[..end])));
 }
 
 // void run_autowiz(void)
@@ -238,13 +234,14 @@ pub fn gain_exp(
     let mut is_altered = false;
     let mut num_levels = 0;
 
-    if !ch.is_npc() && (ch.get_level() < 1 || ch.get_level() > LVL_IMMORT) {
+    if !ch.is_npc() && (ch.get_level() < 1 || ch.get_level() >= LVL_IMMORT) {
         return;
     }
 
     if ch.is_npc() {
         let ch = chars.get_mut(chid);
         ch.set_exp(ch.get_exp() + gain);
+        return;
     }
 
     if gain > 0 {
@@ -288,13 +285,12 @@ pub fn gain_exp(
                     ch,
                     format!("You rise {} levels!\r\n", num_levels).as_str(),
                 );
-                let ch = chars.get_mut(chid);
-                set_title(ch, None);
-                let ch = chars.get(chid);
-                if ch.get_level() >= LVL_IMMORT {
-                    // TODO implement autowiz
-                    //run_autowiz();
-                }
+            }
+            let ch = chars.get_mut(chid);
+            set_title(ch, None);
+            if ch.get_level() >= LVL_IMMORT {
+                // TODO implement autowiz
+                //run_autowiz();
             }
         }
     } else if gain < 0 {
@@ -391,7 +387,7 @@ pub(crate) fn gain_condition(
     v = min(24, v);
     ch.set_cond(condition, v);
 
-    if ch.get_cond(condition) == 0 || ch.plr_flagged(PLR_WRITING) {
+    if ch.get_cond(condition) != 0 || ch.plr_flagged(PLR_WRITING) {
         return;
     }
 
@@ -603,9 +599,10 @@ impl Game {
                             obj_to_obj(chars, objs, contained_id, to_obj_id);
                         } else if let Some(chid) = j.carried_by {
                             let to_room = chars.get(chid).in_room();
-                            db.obj_to_room(j, to_room);
+                            db.obj_to_room(objs.get_mut(contained_id), to_room);
                         } else if j.in_room() != NOWHERE {
-                            db.obj_to_room(j, j.in_room());
+                            let to_room = j.in_room();
+                            db.obj_to_room(objs.get_mut(contained_id), to_room);
                         } else {
                             //   core_dump();
                         }

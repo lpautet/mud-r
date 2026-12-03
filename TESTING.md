@@ -5,12 +5,30 @@ The small in-memory scenario world exercises commands and player-record persiste
 without starting a network listener or touching `lib` or real player files. Its
 player-file test uses a unique temporary file. A combat scenario checks that an
 opening attack puts both the player and guard in combat, whether it hits or misses.
-Assist scenarios cover joining an ally’s fight, finding an attacker, and the absence
+Cross-room attack cases check that no damage or new fight occurs and that only a
+stale target matching the distant victim is cleared.
+Combat-message tests load the bundled file and an isolated fixture with comments,
+multiple attack types, and variants, and display single, first, and last variants
+with controlled selection.
+Rescue scenarios check success, failure, and an ally with no attacker, using a
+test-controlled roll to exercise the success boundary and guaranteed failure at
+a roll of 101, and reject rescuing the
+character the player is attacking. A multiple-attacker case checks that a rescue
+redirects one opponent and preserves the ally’s other fight; another checks a
+rescuer who is already fighting. Assist scenarios cover
+joining an ally’s fight, finding an attacker, and the absence
 of an opponent, and protect against attacking another player by accident. A bash
 scenario checks the guaranteed failure against a bash-resistant guard. Fixed-damage
-cases check stunned, incapacitated, and mortally wounded combatants. A lethal
+cases check stunned, incapacitated, and mortally wounded combatants. An NPC
+experience scenario checks that gains and losses apply once without player leveling.
+Additional scenarios cover default, empty, long and UTF-8 titles, promotion titles,
+immortal experience, condition warnings,
+poisoned NPC regeneration, and loot from decaying corpses on the floor, carried,
+or inside nested containers. Direct damage
+scenarios check player-killing protection and its self-damage exception. A lethal
 attack checks corpse loot and deferred combat cleanup, including recursive item
-ownership transfer. Another checks that equipped weapons move into the corpse and
+ownership transfer. Self-inflicted and linkless-player deaths are checked for corpse
+creation and deferred extraction. Another checks that equipped weapons move into the corpse and
 can be looted with the expected weight changes. A nested-container scenario
 checks weight propagation when an item is inserted and removed. A command-driven
 scenario checks moving, dropping, and unpacking loaded nested containers. Another
@@ -41,7 +59,9 @@ Missing-file and truncated-header scenarios check that loading leaves the player
 and funds unchanged; truncated headers remain untouched. A truncated-item scenario
 checks that complete preceding items load, the partial record is not loaded,
 and the damage is logged.
-The rent tests start bounded child test processes in disposable working directories because production routines
+An idle scenario checks the void threshold, combat cleanup, and player and crash
+saves in a disposable working directory. The rent and idle tests start bounded
+child test processes in disposable working directories because production routines
 use relative paths. The ignored worker is invoked by the parent tests.
 
 The Telnet integration test starts a loopback-only server with a disposable mini
