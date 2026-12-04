@@ -5,6 +5,17 @@ The small in-memory scenario world exercises commands and player-record persiste
 without starting a network listener or touching `lib` or real player files. Its
 player-file test uses a unique temporary file. A combat scenario checks that an
 opening attack puts both the player and guard in combat, whether it hits or misses.
+An NPC activity scenario checks that an aggressive stationary guard skips invisible
+and protected players and attacks an eligible player. A memory scenario checks
+that a guard recognizes an attacker after they leave and return, while respecting
+invisibility and protection. Memory maintenance checks deduplication, selective
+forgetting, and clearing; another case checks when a guard records a second
+attacker. A helper scenario
+checks that guards assist NPCs against players unless blinded or charmed. A wimpy
+NPC scenario checks its different reactions to awake and sleeping players.
+Alignment aggression cases cover good, neutral and evil thresholds. Charmed NPC
+scenarios check successful and failed control rolls, snarl selection and uncharmed
+followers. Rebellion cases check protected masters and preservation of other followers.
 Cross-room attack cases check that no damage or new fight occurs and that only a
 stale target matching the distant victim is cleared.
 Combat-message tests load the bundled file and an isolated fixture with comments,

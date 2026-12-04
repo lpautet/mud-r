@@ -1640,6 +1640,730 @@ fn ordinary_experience_does_not_change_immortal_experience() {
 }
 
 #[test]
+fn aggressive_guard_ignores_ineligible_players_and_attacks_an_eligible_one() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.db.mob_protos.push(CharData::default());
+    world.db.mob_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    let npc = world.chars.get_mut(guard);
+    npc.nr = 0;
+    npc.set_level(10);
+    npc.set_max_hit(1_000);
+    npc.set_hit(1_000);
+    npc.set_mob_flags_bit(MOB_SENTINEL | MOB_AGGRESSIVE);
+    world.db.character_list.push(guard);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_prf_flags_bits(PrefFlags::NOHASSLE);
+    let (bob, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bob).set_max_hit(1_000);
+    world.chars.get_mut(bob).set_hit(1_000);
+    world
+        .chars
+        .get_mut(bob)
+        .set_aff_flags_bits(AffectFlags::INVISIBLE);
+
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert!(world.db.combat_list.is_empty());
+
+    let (carol, _) = add_player(&mut world, "Carol", 0);
+    world.chars.get_mut(carol).set_max_hit(1_000);
+    world.chars.get_mut(carol).set_hit(1_000);
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+
+    assert_eq!(world.chars.get(guard).in_room(), 0);
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(carol));
+    assert_eq!(world.chars.get(carol).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).fighting_id(), None);
+    assert_eq!(world.db.combat_list.len(), 2);
+    assert!(world.db.combat_list.contains(&guard));
+    assert!(world.db.combat_list.contains(&carol));
+    assert_eq!(world.chars.get(bob).get_hit(), 1_000);
+}
+
+#[test]
+fn memory_guard_recognizes_an_attacker_after_they_leave_and_return() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.db.mob_protos.push(CharData::default());
+    world.db.mob_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    let npc = world.chars.get_mut(guard);
+    npc.nr = 0;
+    npc.set_level(10);
+    npc.set_max_hit(1_000);
+    npc.set_hit(1_000);
+    npc.set_mob_flags_bit(MOB_SENTINEL | MOB_MEMORY);
+    world.db.character_list.push(guard);
+    world.chars.get_mut(world.player).set_idnum(42);
+    world.chars.get_mut(world.player).set_max_hit(1_000);
+    world.chars.get_mut(world.player).set_hit(1_000);
+    let (bob, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bob).set_idnum(43);
+    world.chars.get_mut(bob).set_max_hit(1_000);
+    world.chars.get_mut(bob).set_hit(1_000);
+
+    world.command("hit guard");
+    assert_eq!(world.chars.get(guard).memory(), &vec![42]);
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(world.player));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, world.player, 1);
+    world.game.perform_violence(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert!(world.db.combat_list.is_empty());
+
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).fighting_id(), None);
+
+    world.command("south");
+    assert_eq!(world.chars.get(world.player).in_room(), 0);
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .output
+        .clear();
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(bob).fighting_id(), None);
+    assert_eq!(world.chars.get(bob).get_hit(), 1_000);
+    assert_eq!(world.chars.get(guard).memory(), &vec![42]);
+    assert_eq!(world.db.combat_list.len(), 2);
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(
+        output.contains("You're the fiend that attacked me"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn helper_guard_aids_an_npc_fighting_a_player_unless_blind_or_charmed() {
+    for restriction in [None, Some(AffectFlags::BLIND), Some(AffectFlags::CHARM)] {
+        let mut world = TestWorld::new();
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .expect("guard in the starting room");
+        world.db.mob_protos.push(CharData::default());
+        world.db.mob_index.push(IndexData {
+            vnum: 1000,
+            number: 1,
+            func: None,
+        });
+        let helper = world.chars.get_mut(guard);
+        helper.nr = 0;
+        helper.set_level(10);
+        helper.set_max_hit(1_000);
+        helper.set_hit(1_000);
+        helper.set_mob_flags_bit(MOB_SENTINEL | MOB_HELPER);
+        if let Some(flag) = restriction {
+            helper.set_aff_flags_bits(flag);
+        }
+        world.db.character_list.push(guard);
+        world.chars.get_mut(world.player).set_max_hit(1_000);
+        world.chars.get_mut(world.player).set_hit(1_000);
+        let mut ally = CharData::default();
+        ally.player.name = Rc::from("soldier");
+        ally.player.short_descr = Rc::from("a soldier");
+        ally.set_mob_flags_bit(MOB_ISNPC);
+        ally.set_pos(Position::Standing);
+        ally.set_max_hit(1_000);
+        ally.set_hit(1_000);
+        let ally = world.chars.push(ally);
+        world
+            .db
+            .char_to_room(&mut world.chars, &world.objs, ally, 0);
+        world.game.set_fighting(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            world.player,
+            ally,
+        );
+        world.game.set_fighting(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            ally,
+            world.player,
+        );
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+
+        assert_eq!(world.chars.get(world.player).fighting_id(), Some(ally));
+        assert_eq!(world.chars.get(ally).fighting_id(), Some(world.player));
+        assert_eq!(
+            world.chars.get(guard).fighting_id(),
+            if restriction.is_none() {
+                Some(world.player)
+            } else {
+                None
+            }
+        );
+        assert_eq!(
+            world.db.combat_list.len(),
+            if restriction.is_none() { 3 } else { 2 }
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(
+            output.contains("jumps to the aid of"),
+            restriction.is_none(),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn wimpy_aggressive_guard_attacks_sleeping_but_not_awake_player() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.db.mob_protos.push(CharData::default());
+    world.db.mob_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    let npc = world.chars.get_mut(guard);
+    npc.nr = 0;
+    npc.set_level(10);
+    npc.set_max_hit(1_000);
+    npc.set_hit(1_000);
+    npc.set_mob_flags_bit(MOB_SENTINEL | MOB_AGGRESSIVE | MOB_WIMPY);
+    world.db.character_list.push(guard);
+    world.chars.get_mut(world.player).set_max_hit(1_000);
+    world.chars.get_mut(world.player).set_hit(1_000);
+
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+    assert!(world.db.combat_list.is_empty());
+
+    world
+        .chars
+        .get_mut(world.player)
+        .set_pos(Position::Sleeping);
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert!(world.chars.get(world.player).get_hit() < 1_000);
+    assert_eq!(world.db.combat_list.len(), 2);
+}
+
+#[test]
+fn alignment_aggressive_guards_only_attack_matching_players() {
+    for (flag, alignments) in [
+        (
+            MOB_AGGR_EVIL,
+            [true, true, false, false, false, false, false],
+        ),
+        (
+            MOB_AGGR_NEUTRAL,
+            [false, false, true, true, true, false, false],
+        ),
+        (
+            MOB_AGGR_GOOD,
+            [false, false, false, false, false, true, true],
+        ),
+    ] {
+        for (alignment, expected_attack) in [-351, -350, -349, 0, 349, 350, 351]
+            .into_iter()
+            .zip(alignments)
+        {
+            let mut world = TestWorld::new();
+            let guard = *world.db.world[0]
+                .peoples
+                .iter()
+                .find(|&&id| world.chars.get(id).is_npc())
+                .expect("guard in the starting room");
+            world.db.mob_protos.push(CharData::default());
+            world.db.mob_index.push(IndexData {
+                vnum: 1000,
+                number: 1,
+                func: None,
+            });
+            let npc = world.chars.get_mut(guard);
+            npc.nr = 0;
+            npc.set_level(10);
+            npc.set_max_hit(1_000);
+            npc.set_hit(1_000);
+            npc.set_mob_flags_bit(MOB_SENTINEL | flag);
+            world.db.character_list.push(guard);
+            world.chars.get_mut(world.player).set_alignment(alignment);
+            world.chars.get_mut(world.player).set_max_hit(1_000);
+            world.chars.get_mut(world.player).set_hit(1_000);
+
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+
+            assert_eq!(
+                world.chars.get(guard).fighting_id(),
+                if expected_attack {
+                    Some(world.player)
+                } else {
+                    None
+                },
+                "flag {flag}, alignment {alignment}"
+            );
+            assert_eq!(
+                world.chars.get(world.player).fighting_id(),
+                if expected_attack { Some(guard) } else { None },
+                "flag {flag}, alignment {alignment}"
+            );
+            assert_eq!(
+                world.db.combat_list.len(),
+                if expected_attack { 2 } else { 0 }
+            );
+            if !expected_attack {
+                assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+            }
+        }
+    }
+}
+
+#[test]
+fn memory_guard_waits_until_remembered_player_is_visible_and_unprotected() {
+    for invisible in [true, false] {
+        let mut world = TestWorld::new();
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .expect("guard in the starting room");
+        world.db.mob_protos.push(CharData::default());
+        world.db.mob_index.push(IndexData {
+            vnum: 1000,
+            number: 1,
+            func: None,
+        });
+        let npc = world.chars.get_mut(guard);
+        npc.nr = 0;
+        npc.set_level(10);
+        npc.set_max_hit(1_000);
+        npc.set_hit(1_000);
+        npc.set_mob_flags_bit(MOB_SENTINEL | MOB_MEMORY);
+        world.db.character_list.push(guard);
+        world.chars.get_mut(world.player).set_idnum(42);
+        world.chars.get_mut(world.player).set_max_hit(1_000);
+        world.chars.get_mut(world.player).set_hit(1_000);
+        crate::mobact::remember(&mut world.chars, guard, world.player);
+        if invisible {
+            world
+                .chars
+                .get_mut(world.player)
+                .set_aff_flags_bits(AffectFlags::INVISIBLE);
+        } else {
+            world
+                .chars
+                .get_mut(world.player)
+                .set_prf_flags_bits(PrefFlags::NOHASSLE);
+        }
+
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+        assert_eq!(world.chars.get(guard).fighting_id(), None);
+        assert_eq!(world.chars.get(world.player).fighting_id(), None);
+        assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+        assert_eq!(world.chars.get(guard).memory(), &vec![42]);
+        assert!(world.db.combat_list.is_empty());
+
+        if invisible {
+            world
+                .chars
+                .get_mut(world.player)
+                .remove_aff_flags(AffectFlags::INVISIBLE);
+        } else {
+            world
+                .chars
+                .get_mut(world.player)
+                .remove_prf_flags_bits(PrefFlags::NOHASSLE);
+        }
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+        assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+        assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+        assert_eq!(world.chars.get(guard).memory(), &vec![42]);
+        assert_eq!(world.db.combat_list.len(), 2);
+    }
+}
+
+#[test]
+fn npc_memory_deduplicates_and_forgets_only_the_selected_player() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.db.mob_protos.push(CharData::default());
+    world.db.mob_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    let npc = world.chars.get_mut(guard);
+    npc.nr = 0;
+    npc.set_level(10);
+    npc.set_max_hit(1_000);
+    npc.set_hit(1_000);
+    npc.set_mob_flags_bit(MOB_SENTINEL | MOB_MEMORY);
+    world.db.character_list.push(guard);
+    world.chars.get_mut(world.player).set_idnum(42);
+    let (bob, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bob).set_idnum(43);
+    world.chars.get_mut(bob).set_max_hit(1_000);
+    world.chars.get_mut(bob).set_hit(1_000);
+    let (carol, _) = add_player(&mut world, "Carol", 0);
+    world.chars.get_mut(carol).set_idnum(44);
+
+    crate::mobact::remember(&mut world.chars, guard, world.player);
+    crate::mobact::remember(&mut world.chars, guard, world.player);
+    crate::mobact::remember(&mut world.chars, guard, bob);
+    assert_eq!(world.chars.get(guard).memory(), &vec![42, 43]);
+    crate::mobact::forget(&mut world.chars, guard, carol);
+    assert_eq!(world.chars.get(guard).memory(), &vec![42, 43]);
+    crate::mobact::forget(&mut world.chars, guard, world.player);
+    assert_eq!(world.chars.get(guard).memory(), &vec![43]);
+
+    world.game.mobile_activity(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(bob));
+    assert_eq!(world.chars.get(bob).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(carol).fighting_id(), None);
+    world.chars.get_mut(guard).clear_memory();
+    assert!(world.chars.get(guard).memory().is_empty());
+}
+
+#[test]
+fn memory_guard_remembers_a_new_attacker_when_it_starts_fighting_them() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.chars.get_mut(guard).set_mob_flags_bit(MOB_MEMORY);
+    world.chars.get_mut(guard).set_max_hit(1_000);
+    world.chars.get_mut(guard).set_hit(1_000);
+    world.chars.get_mut(world.player).set_idnum(42);
+    let (bob, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bob).set_idnum(43);
+    world.chars.get_mut(bob).set_max_hit(1_000);
+    world.chars.get_mut(bob).set_hit(1_000);
+
+    world.command("hit guard");
+    assert_eq!(world.chars.get(guard).memory(), &vec![42]);
+    command_interpreter(
+        &mut world.game,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        bob,
+        "hit guard",
+    );
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(bob).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).memory(), &vec![42]);
+
+    world.db.stop_fighting(world.chars.get_mut(guard));
+    let damage = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        bob,
+        guard,
+        0,
+        crate::spells::SKILL_BASH,
+    );
+    assert_eq!(damage, 0);
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(bob));
+    assert_eq!(world.chars.get(guard).memory(), &vec![42, 43]);
+}
+
+#[test]
+fn charmed_aggressive_guard_obeys_or_attacks_based_on_control_roll() {
+    for (rolls, restrained, charmed, snarls) in [
+        (&[20, 1][..], true, true, false),
+        (&[20, 0][..], true, true, true),
+        (&[2, 1][..], true, true, false),
+        (&[1][..], false, true, false),
+        (&[][..], false, false, false),
+    ] {
+        let mut world = TestWorld::new();
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .expect("guard in the starting room");
+        world.db.mob_protos.push(CharData::default());
+        world.db.mob_index.push(IndexData {
+            vnum: 1000,
+            number: 1,
+            func: None,
+        });
+        let npc = world.chars.get_mut(guard);
+        npc.nr = 0;
+        npc.set_level(10);
+        npc.set_int(5);
+        npc.set_max_hit(1_000);
+        npc.set_hit(1_000);
+        npc.set_mob_flags_bit(MOB_SENTINEL | MOB_AGGRESSIVE);
+        world.db.character_list.push(guard);
+        world.chars.get_mut(world.player).set_cha(18);
+        world
+            .chars
+            .get_mut(world.player)
+            .set_prf_flags_bits(PrefFlags::NOHASSLE);
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            guard,
+            world.player,
+        );
+        if charmed {
+            world
+                .chars
+                .get_mut(guard)
+                .set_aff_flags_bits(AffectFlags::CHARM);
+        }
+        let guard_desc = world.game.descriptors.push(DescriptorData::default());
+        world.game.descriptors.get_mut(guard_desc).character = Some(guard);
+        world.chars.get_mut(guard).desc = Some(guard_desc);
+        let (bob, _) = add_player(&mut world, "Bob", 0);
+        world.chars.get_mut(bob).set_max_hit(1_000);
+        world.chars.get_mut(bob).set_hit(1_000);
+
+        crate::mobact::with_control_rolls(rolls, || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        assert_eq!(
+            world.chars.get(guard).fighting_id(),
+            if restrained { None } else { Some(bob) },
+            "rolls {rolls:?}"
+        );
+        assert_eq!(
+            world.chars.get(bob).fighting_id(),
+            if restrained { None } else { Some(guard) },
+            "rolls {rolls:?}"
+        );
+        assert_eq!(world.chars.get(guard).master, Some(world.player));
+        assert_eq!(
+            world.chars.get(guard).aff_flagged(AffectFlags::CHARM),
+            charmed
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(guard_desc).output);
+        assert_eq!(
+            output.contains("That action is not supported."),
+            snarls,
+            "rolls {rolls:?}: {output:?}"
+        );
+        assert_eq!(world.db.combat_list.len(), if restrained { 0 } else { 2 });
+        if restrained {
+            assert_eq!(world.chars.get(bob).get_hit(), 1_000);
+        }
+    }
+}
+
+#[test]
+fn rebelling_charmed_guard_stops_following_even_if_master_is_protected() {
+    for protected in [false, true] {
+        let mut world = TestWorld::new();
+        let guard = *world.db.world[0]
+            .peoples
+            .iter()
+            .find(|&&id| world.chars.get(id).is_npc())
+            .expect("guard in the starting room");
+        world.db.mob_protos.push(CharData::default());
+        world.db.mob_index.push(IndexData {
+            vnum: 1000,
+            number: 1,
+            func: None,
+        });
+        let npc = world.chars.get_mut(guard);
+        npc.nr = 0;
+        npc.set_level(10);
+        npc.set_max_hit(1_000);
+        npc.set_hit(1_000);
+        npc.set_mob_flags_bit(MOB_SENTINEL);
+        world.db.character_list.push(guard);
+        let master = world.chars.get_mut(world.player);
+        master.set_cha(2);
+        master.set_max_hit(1_000);
+        master.set_hit(1_000);
+        if protected {
+            master.set_prf_flags_bits(PrefFlags::NOHASSLE);
+        }
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            guard,
+            world.player,
+        );
+        world
+            .chars
+            .get_mut(guard)
+            .set_aff_flags_bits(AffectFlags::CHARM);
+        let mut other = CharData::default();
+        other.player.name = Rc::from("other");
+        other.player.short_descr = Rc::from("another follower");
+        other.set_mob_flags_bit(MOB_ISNPC);
+        other.set_pos(Position::Standing);
+        let other = world.chars.push(other);
+        world
+            .db
+            .char_to_room(&mut world.chars, &world.objs, other, 0);
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            other,
+            world.player,
+        );
+
+        crate::mobact::with_control_rolls(&[1], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        assert_eq!(
+            world.chars.get(guard).master,
+            None,
+            "protected: {protected}"
+        );
+        assert!(!world.chars.get(guard).aff_flagged(AffectFlags::CHARM));
+        assert!(!world
+            .chars
+            .get(world.player)
+            .followers
+            .iter()
+            .any(|f| f.follower == guard));
+        assert_eq!(world.chars.get(other).master, Some(world.player));
+        assert!(world
+            .chars
+            .get(world.player)
+            .followers
+            .iter()
+            .any(|f| f.follower == other));
+        assert_eq!(
+            world.chars.get(guard).fighting_id(),
+            if protected { None } else { Some(world.player) }
+        );
+        assert_eq!(
+            world.chars.get(world.player).fighting_id(),
+            if protected { None } else { Some(guard) }
+        );
+        if protected {
+            assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+        }
+    }
+}
+
+#[test]
 fn peaceful_room_prevents_an_attack() {
     let mut world = TestWorld::new();
     world.db.world[0].room_flags.insert(RoomFlags::PEACEFUL);
