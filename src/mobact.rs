@@ -27,6 +27,49 @@ use crate::util::{can_get_obj, can_see, num_followers_charmed, rand_number, stop
 use crate::VictimRef;
 use crate::{act, Game, DB, TO_ROOM};
 
+#[cfg(test)]
+thread_local! {
+    static CONTROL_ROLLS: std::cell::RefCell<Option<std::collections::VecDeque<u32>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_control_rolls<T>(rolls: &[u32], f: impl FnOnce() -> T) -> T {
+    struct ResetRolls;
+    impl Drop for ResetRolls {
+        fn drop(&mut self) {
+            CONTROL_ROLLS.with(|value| *value.borrow_mut() = None);
+        }
+    }
+    CONTROL_ROLLS.with(|value| {
+        let mut value = value.borrow_mut();
+        assert!(value.is_none());
+        *value = Some(rolls.iter().copied().collect());
+    });
+    let _reset = ResetRolls;
+    let result = f();
+    CONTROL_ROLLS.with(|value| {
+        assert!(
+            value.borrow().as_ref().unwrap().is_empty(),
+            "control rolls were not used"
+        )
+    });
+    result
+}
+
+fn control_roll(from: u32, to: u32) -> u32 {
+    #[cfg(test)]
+    if let Some(roll) = CONTROL_ROLLS.with(|value| {
+        value
+            .borrow_mut()
+            .as_mut()
+            .map(|rolls| rolls.pop_front().expect("missing control roll"))
+    }) {
+        assert!((from..=to).contains(&roll));
+        return roll;
+    }
+    rand_number(from, to)
+}
+
 impl Game {
     pub fn mobile_activity(
         &mut self,
@@ -237,8 +280,8 @@ impl Game {
                     {
                         let victim_id = master_id;
                         self.hit(chars, db, texts, objs, chid, victim_id, TYPE_UNDEFINED);
-                        stop_follower(&mut self.descriptors, chars, db, objs, chid);
                     }
+                    stop_follower(&mut self.descriptors, chars, db, objs, chid);
                 }
             }
 
@@ -342,7 +385,7 @@ impl Game {
         let Some(master_id) = master_id else {
             return false;
         };
-        if slave.aff_flagged(AffectFlags::CHARM) {
+        if !slave.aff_flagged(AffectFlags::CHARM) {
             return false;
         }
         let master = chars.get(master_id);
@@ -356,11 +399,12 @@ impl Game {
         }
 
         /* Sit. Down boy! HEEEEeeeel! */
-        let dieroll = rand_number(1, 20);
+        let dieroll = control_roll(1, 20);
         if dieroll != 1
-            && (dieroll == 20 || dieroll > (10 - master.get_cha() + slave.get_int()) as u32)
+            && (dieroll == 20
+                || (dieroll as i32) > 10 - master.get_cha() as i32 + slave.get_int() as i32)
         {
-            if rand_number(0, 3) != 0 {
+            if control_roll(0, 3) == 0 {
                 let victbuf = attack.get_name();
 
                 do_action(

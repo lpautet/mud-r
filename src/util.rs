@@ -1620,7 +1620,7 @@ pub fn stop_follower(
     chars
         .get_mut(master_id)
         .followers
-        .retain(|c| c.follower == chid);
+        .retain(|c| c.follower != chid);
     let ch = chars.get_mut(chid);
     ch.master = None;
     ch.remove_aff_flags(AffectFlags::CHARM | AffectFlags::GROUP);
