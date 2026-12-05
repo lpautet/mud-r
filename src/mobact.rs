@@ -70,6 +70,49 @@ fn control_roll(from: u32, to: u32) -> u32 {
     rand_number(from, to)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ACTIVITY_ROLLS: std::cell::RefCell<Option<std::collections::VecDeque<u32>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_activity_rolls<T>(rolls: &[u32], f: impl FnOnce() -> T) -> T {
+    struct ResetRolls;
+    impl Drop for ResetRolls {
+        fn drop(&mut self) {
+            ACTIVITY_ROLLS.with(|value| *value.borrow_mut() = None);
+        }
+    }
+    ACTIVITY_ROLLS.with(|value| {
+        let mut value = value.borrow_mut();
+        assert!(value.is_none());
+        *value = Some(rolls.iter().copied().collect());
+    });
+    let _reset = ResetRolls;
+    let result = f();
+    ACTIVITY_ROLLS.with(|value| {
+        assert!(
+            value.borrow().as_ref().unwrap().is_empty(),
+            "activity rolls were not used"
+        )
+    });
+    result
+}
+
+fn activity_roll(from: u32, to: u32) -> u32 {
+    #[cfg(test)]
+    if let Some(roll) = ACTIVITY_ROLLS.with(|value| {
+        value
+            .borrow_mut()
+            .as_mut()
+            .map(|rolls| rolls.pop_front().expect("missing activity roll"))
+    }) {
+        assert!((from..=to).contains(&roll));
+        return roll;
+    }
+    rand_number(from, to)
+}
+
 impl Game {
     pub fn mobile_activity(
         &mut self,
@@ -110,12 +153,12 @@ impl Game {
             /* Scavenger (picking up objects) */
             if ch.mob_flagged(MOB_SCAVENGER)
                 && !db.world[ch.in_room() as usize].contents.is_empty()
-                && rand_number(0, 10) == 0
+                && activity_roll(0, 10) == 0
             {
                 let mut max = 1;
                 let mut best_obj_id = None;
                 {
-                    for &oid in &db.world[ch.in_room() as usize].contents {
+                    for &oid in db.world[ch.in_room() as usize].contents.iter().rev() {
                         let obj = objs.get(oid);
                         if can_get_obj(&self.descriptors, chars, db, ch, obj)
                             && obj.get_obj_cost() > max
@@ -146,7 +189,7 @@ impl Game {
             }
 
             /* Mob Movement */
-            let door = rand_number(0, 18);
+            let door = activity_roll(0, 18);
             let ch = chars.get(chid);
             if door < NUM_OF_DIRS as u32 {
                 if let Some(exit) = db.exit(ch, door as usize) {

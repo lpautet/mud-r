@@ -13,7 +13,16 @@ forgetting, and clearing; another case checks when a guard records a second
 attacker. A helper scenario
 checks that guards assist NPCs against players unless blinded or charmed. A wimpy
 NPC scenario checks its different reactions to awake and sleeping players.
-Alignment aggression cases cover good, neutral and evil thresholds. Charmed NPC
+Deterministic activity scenarios cover NPC movement restrictions and scavenging
+choices, including visibility, carrying capacity, minimum value, untakeable and
+overweight objects, plus equal-value selection order, pickup before movement, and
+scavenging in the destination on the next activity tick.
+Sleeping and fighting NPCs are checked for inactivity during the mobile tick.
+A charmed follower scenario checks movement with its master present or elsewhere.
+Other cases check aggression immediately after moving into a player’s room and
+peaceful-room protection after an NPC enters.
+Alignment aggression cases
+cover good, neutral and evil thresholds. Charmed NPC
 scenarios check successful and failed control rolls, snarl selection and uncharmed
 followers. Rebellion cases check protected masters and preservation of other followers.
 Cross-room attack cases check that no damage or new fight occurs and that only a
