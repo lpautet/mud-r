@@ -2363,6 +2363,614 @@ fn rebelling_charmed_guard_stops_following_even_if_master_is_protected() {
     }
 }
 
+fn setup_mobile_for_activity(world: &mut TestWorld, flags: i64) -> CharId {
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .expect("guard in the starting room");
+    world.db.mob_protos.push(CharData::default());
+    world.db.mob_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    let npc = world.chars.get_mut(guard);
+    npc.nr = 0;
+    npc.set_level(10);
+    npc.set_str(15);
+    npc.set_max_hit(1_000);
+    npc.set_hit(1_000);
+    npc.set_mob_flags_bit(flags);
+    world.db.character_list.push(guard);
+    guard
+}
+
+#[test]
+fn mobile_movement_respects_room_exit_zone_and_position_restrictions() {
+    for (case, expected_room) in [
+        ("open", 1),
+        ("sentinel", 0),
+        ("no_mob", 0),
+        ("death", 0),
+        ("stay_zone_other", 0),
+        ("stay_zone_same", 1),
+        ("closed", 0),
+        ("resting", 0),
+        ("no_direction", 0),
+        ("no_exit", 0),
+        ("other_zone_allowed", 1),
+    ] {
+        let mut world = TestWorld::new();
+        let flags = match case {
+            "sentinel" => MOB_SENTINEL,
+            "stay_zone_other" | "stay_zone_same" => MOB_STAY_ZONE,
+            _ => 0,
+        };
+        let guard = setup_mobile_for_activity(&mut world, flags);
+        match case {
+            "no_mob" => world.db.world[1].room_flags.insert(RoomFlags::NOMOB),
+            "death" => world.db.world[1].room_flags.insert(RoomFlags::DEATH),
+            "stay_zone_other" | "other_zone_allowed" => world.db.world[1].zone = 1,
+            "closed" => world.db.world[0].dir_option[0]
+                .as_mut()
+                .unwrap()
+                .exit_info
+                .insert(ExitFlags::CLOSED),
+            "resting" => world.chars.get_mut(guard).set_pos(Position::Resting),
+            "no_exit" => world.db.world[0].dir_option[0] = None,
+            _ => {}
+        }
+        let direction_roll = if case == "no_direction" { 6 } else { 0 };
+        crate::mobact::with_activity_rolls(&[direction_roll], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+        assert_eq!(world.chars.get(guard).in_room(), expected_room, "{case}");
+        assert_eq!(
+            world.db.world[0].peoples.contains(&guard),
+            expected_room == 0,
+            "{case}"
+        );
+        assert_eq!(
+            world.db.world[1].peoples.contains(&guard),
+            expected_room == 1,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn scavenger_picks_the_most_valuable_eligible_object_on_a_successful_roll() {
+    for (roll, should_scavenge) in [(0, true), (1, false)] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, MOB_SENTINEL | MOB_SCAVENGER);
+        world.objs.get_mut(world.key).set_obj_cost(7);
+        let mut valuable = ObjData {
+            item_number: -1,
+            name: Rc::from("valuable coin"),
+            short_description: Rc::from("a valuable coin"),
+            ..ObjData::default()
+        };
+        valuable.set_obj_wear(WearFlags::TAKE);
+        valuable.set_obj_weight(1);
+        valuable.set_obj_cost(20);
+        let valuable = world.objs.push(valuable);
+        world.db.obj_to_room(world.objs.get_mut(valuable), 0);
+        let mut fixed = ObjData {
+            item_number: -1,
+            name: Rc::from("fixed gem"),
+            short_description: Rc::from("a fixed gem"),
+            ..ObjData::default()
+        };
+        fixed.set_obj_cost(100);
+        let fixed = world.objs.push(fixed);
+        world.db.obj_to_room(world.objs.get_mut(fixed), 0);
+        let mut heavy = ObjData {
+            item_number: -1,
+            name: Rc::from("heavy statue"),
+            short_description: Rc::from("a heavy statue"),
+            ..ObjData::default()
+        };
+        heavy.set_obj_wear(WearFlags::TAKE);
+        heavy.set_obj_weight(world.chars.get(guard).can_carry_w() as i32 + 1);
+        heavy.set_obj_cost(200);
+        let heavy = world.objs.push(heavy);
+        world.db.obj_to_room(world.objs.get_mut(heavy), 0);
+
+        crate::mobact::with_activity_rolls(&[roll, 18], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        assert_eq!(
+            world.chars.get(guard).carrying.contains(&valuable),
+            should_scavenge
+        );
+        assert_eq!(
+            world.objs.get(valuable).carried_by,
+            if should_scavenge { Some(guard) } else { None }
+        );
+        assert_eq!(
+            world.db.world[0].contents.contains(&valuable),
+            !should_scavenge
+        );
+        for id in [world.key, fixed, heavy] {
+            assert!(world.db.world[0].contents.contains(&id));
+            assert_eq!(world.objs.get(id).carried_by, None);
+        }
+        assert_eq!(
+            world.chars.get(guard).is_carrying_w(),
+            if should_scavenge { 1 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn scavenger_only_selects_invisible_items_when_it_can_see_them() {
+    for can_detect in [false, true] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, MOB_SENTINEL | MOB_SCAVENGER);
+        world.objs.get_mut(world.key).set_obj_cost(7);
+        let mut gem = ObjData {
+            item_number: -1,
+            name: Rc::from("hidden gem"),
+            short_description: Rc::from("a hidden gem"),
+            ..ObjData::default()
+        };
+        gem.set_obj_wear(WearFlags::TAKE);
+        gem.set_obj_weight(1);
+        gem.set_obj_cost(20);
+        gem.set_obj_extra_bit(ExtraFlags::INVISIBLE);
+        let gem = world.objs.push(gem);
+        world.db.obj_to_room(world.objs.get_mut(gem), 0);
+        if can_detect {
+            world
+                .chars
+                .get_mut(guard)
+                .set_aff_flags_bits(AffectFlags::DETECT_INVIS);
+        }
+
+        crate::mobact::with_activity_rolls(&[0, 18], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        let chosen = if can_detect { gem } else { world.key };
+        let left = if can_detect { world.key } else { gem };
+        assert_eq!(world.chars.get(guard).carrying, vec![chosen]);
+        assert_eq!(world.objs.get(chosen).carried_by, Some(guard));
+        assert!(world.db.world[0].contents.contains(&left));
+        assert_eq!(world.objs.get(left).carried_by, None);
+    }
+}
+
+#[test]
+fn scavenger_respects_item_capacity_and_picks_up_after_space_is_freed() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, MOB_SENTINEL | MOB_SCAVENGER);
+    world.objs.get_mut(world.key).set_obj_cost(7);
+    let capacity = world.chars.get(guard).can_carry_n() as usize;
+    let mut held = Vec::new();
+    for _ in 0..capacity {
+        let item = world.objs.push(ObjData {
+            item_number: -1,
+            ..ObjData::default()
+        });
+        crate::handler::obj_to_char(world.objs.get_mut(item), world.chars.get_mut(guard));
+        held.push(item);
+    }
+
+    crate::mobact::with_activity_rolls(&[0, 18], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert!(world.db.world[0].contents.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, None);
+    assert_eq!(world.chars.get(guard).is_carrying_n() as usize, capacity);
+
+    crate::handler::obj_from_char(&mut world.chars, world.objs.get_mut(held[0]));
+    crate::mobact::with_activity_rolls(&[0, 18], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.objs.get(world.key).carried_by, Some(guard));
+    assert!(!world.db.world[0].contents.contains(&world.key));
+    assert_eq!(world.chars.get(guard).is_carrying_n() as usize, capacity);
+}
+
+#[test]
+fn sleeping_or_fighting_mobile_does_not_wander_scavenge_or_start_a_fight() {
+    for fighting in [false, true] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, MOB_SCAVENGER | MOB_AGGRESSIVE);
+        world.objs.get_mut(world.key).set_obj_cost(100);
+        if fighting {
+            world.game.set_fighting(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                guard,
+                world.player,
+            );
+            world.game.set_fighting(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                world.player,
+                guard,
+            );
+        } else {
+            world.chars.get_mut(guard).set_pos(Position::Sleeping);
+        }
+        let combat_before = world.db.combat_list.clone();
+        let player_health = world.chars.get(world.player).get_hit();
+
+        crate::mobact::with_activity_rolls(&[], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        assert_eq!(world.chars.get(guard).in_room(), 0, "fighting: {fighting}");
+        assert_eq!(
+            world.chars.get(guard).get_pos(),
+            if fighting {
+                Position::Fighting
+            } else {
+                Position::Sleeping
+            }
+        );
+        assert_eq!(
+            world.chars.get(guard).fighting_id(),
+            if fighting { Some(world.player) } else { None }
+        );
+        assert_eq!(
+            world.chars.get(world.player).fighting_id(),
+            if fighting { Some(guard) } else { None }
+        );
+        assert_eq!(world.chars.get(world.player).get_hit(), player_health);
+        assert_eq!(world.db.combat_list, combat_before);
+        assert!(world.db.world[0].contents.contains(&world.key));
+        assert_eq!(world.objs.get(world.key).carried_by, None);
+        assert!(world.chars.get(guard).carrying.is_empty());
+    }
+}
+
+#[test]
+fn scavenger_only_picks_objects_worth_more_than_one() {
+    for (cost, should_pick_up) in [(0, false), (1, false), (2, true)] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, MOB_SENTINEL | MOB_SCAVENGER);
+        world.objs.get_mut(world.key).set_obj_cost(cost);
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+
+        crate::mobact::with_activity_rolls(&[0, 18], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        assert_eq!(
+            world.chars.get(guard).carrying.contains(&world.key),
+            should_pick_up,
+            "cost {cost}"
+        );
+        assert_eq!(
+            world.db.world[0].contents.contains(&world.key),
+            !should_pick_up
+        );
+        assert_eq!(
+            world.objs.get(world.key).carried_by,
+            if should_pick_up { Some(guard) } else { None }
+        );
+        assert_eq!(
+            world.chars.get(guard).is_carrying_n(),
+            if should_pick_up { 1 } else { 0 }
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(
+            output.contains("gets a brass key"),
+            should_pick_up,
+            "cost {cost}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn scavenger_picks_the_most_recent_of_equally_valuable_objects() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, MOB_SENTINEL | MOB_SCAVENGER);
+    world.objs.get_mut(world.key).set_obj_cost(20);
+    let mut coin = ObjData {
+        item_number: -1,
+        name: Rc::from("gold coin"),
+        short_description: Rc::from("a gold coin"),
+        ..ObjData::default()
+    };
+    coin.set_obj_wear(WearFlags::TAKE);
+    coin.set_obj_weight(1);
+    coin.set_obj_cost(20);
+    let coin = world.objs.push(coin);
+    world.db.obj_to_room(world.objs.get_mut(coin), 0);
+
+    crate::mobact::with_activity_rolls(&[0, 18], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+
+    assert_eq!(world.objs.get(coin).carried_by, Some(guard));
+    assert!(world.chars.get(guard).carrying.contains(&coin));
+    assert!(world.db.world[0].contents.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, None);
+}
+
+#[test]
+fn charmed_mobile_does_not_wander_away_from_a_present_master() {
+    for master_present in [true, false] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.chars.get_mut(world.player).set_cha(18);
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            guard,
+            world.player,
+        );
+        world
+            .chars
+            .get_mut(guard)
+            .set_aff_flags_bits(AffectFlags::CHARM);
+        if !master_present {
+            world
+                .db
+                .char_from_room(&world.objs, world.chars.get_mut(world.player));
+            world
+                .db
+                .char_to_room(&mut world.chars, &world.objs, world.player, 1);
+        }
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+
+        crate::mobact::with_activity_rolls(&[0], || {
+            world.game.mobile_activity(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+        });
+
+        assert_eq!(
+            world.chars.get(guard).in_room(),
+            if master_present { 0 } else { 1 }
+        );
+        assert_eq!(
+            world.chars.get(world.player).in_room(),
+            if master_present { 0 } else { 1 }
+        );
+        assert_eq!(world.chars.get(guard).master, Some(world.player));
+        assert!(world.chars.get(guard).aff_flagged(AffectFlags::CHARM));
+        assert!(world
+            .chars
+            .get(world.player)
+            .followers
+            .iter()
+            .any(|f| f.follower == guard));
+        assert_eq!(world.db.world[0].peoples.contains(&guard), master_present);
+        assert_eq!(world.db.world[1].peoples.contains(&guard), !master_present);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(
+            output.contains("bursts into tears"),
+            master_present,
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn scavenger_picks_up_an_item_before_wandering_to_the_next_room() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, MOB_SCAVENGER);
+    world.objs.get_mut(world.key).set_obj_cost(20);
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .output
+        .clear();
+
+    crate::mobact::with_activity_rolls(&[0, 0], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+
+    assert_eq!(world.chars.get(guard).in_room(), 1);
+    assert!(!world.db.world[0].peoples.contains(&guard));
+    assert!(world.db.world[1].peoples.contains(&guard));
+    assert!(!world.db.world[0].contents.contains(&world.key));
+    assert!(!world.db.world[1].contents.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, Some(guard));
+    assert_eq!(world.objs.get(world.key).in_room(), NOWHERE);
+    assert_eq!(world.chars.get(guard).carrying, vec![world.key]);
+    assert_eq!(world.chars.get(guard).is_carrying_w(), 1);
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    let picked_up = output.find("gets a brass key").expect("pickup message");
+    let left = output.find("leaves north").expect("departure message");
+    assert!(picked_up < left, "{output:?}");
+}
+
+#[test]
+fn scavenger_collects_destination_item_on_the_next_activity_tick() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, MOB_SCAVENGER);
+    world.objs.get_mut(world.key).set_obj_cost(20);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    world.db.obj_to_room(world.objs.get_mut(world.key), 1);
+
+    crate::mobact::with_activity_rolls(&[0], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.chars.get(guard).in_room(), 1);
+    assert!(world.db.world[1].contents.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, None);
+    assert!(world.chars.get(guard).carrying.is_empty());
+
+    crate::mobact::with_activity_rolls(&[0, 18], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.chars.get(guard).in_room(), 1);
+    assert!(!world.db.world[1].contents.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, Some(guard));
+    assert_eq!(world.chars.get(guard).carrying, vec![world.key]);
+    assert_eq!(world.chars.get(guard).is_carrying_w(), 1);
+}
+
+#[test]
+fn aggressive_mobile_attacks_player_after_entering_their_room() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, MOB_AGGRESSIVE);
+    world.chars.get_mut(world.player).set_max_hit(1_000);
+    world.chars.get_mut(world.player).set_hit(1_000);
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(world.player));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, world.player, 1);
+
+    crate::mobact::with_activity_rolls(&[18], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.chars.get(guard).in_room(), 0);
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+    assert!(world.db.combat_list.is_empty());
+
+    crate::mobact::with_activity_rolls(&[0], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.chars.get(guard).in_room(), 1);
+    assert!(!world.db.world[0].peoples.contains(&guard));
+    assert!(world.db.world[1].peoples.contains(&guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).get_pos(), Position::Fighting);
+    assert_eq!(world.chars.get(world.player).get_pos(), Position::Fighting);
+    assert!(world.chars.get(world.player).get_hit() > 0);
+    assert_eq!(world.db.combat_list.len(), 2);
+}
+
+#[test]
+fn aggressive_mobile_cannot_attack_a_player_in_a_peaceful_destination() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, MOB_AGGRESSIVE);
+    world.chars.get_mut(world.player).set_max_hit(1_000);
+    world.chars.get_mut(world.player).set_hit(1_000);
+    world.db.world[1].room_flags.insert(RoomFlags::PEACEFUL);
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(world.player));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, world.player, 1);
+
+    crate::mobact::with_activity_rolls(&[0], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.chars.get(guard).in_room(), 1);
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+    assert_eq!(world.chars.get(guard).get_hit(), 1_000);
+    assert!(world.db.combat_list.is_empty());
+
+    crate::mobact::with_activity_rolls(&[18], || {
+        world.game.mobile_activity(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+        );
+    });
+    assert_eq!(world.chars.get(guard).in_room(), 1);
+    assert_eq!(world.chars.get(guard).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).fighting_id(), None);
+    assert_eq!(world.chars.get(world.player).get_hit(), 1_000);
+    assert!(world.db.combat_list.is_empty());
+}
+
 #[test]
 fn peaceful_room_prevents_an_attack() {
     let mut world = TestWorld::new();
