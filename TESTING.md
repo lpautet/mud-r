@@ -100,6 +100,37 @@ checks that the autosave counter advances only on its minute pulse. Run these wi
 `cargo test --locked -j 1 --test telnet_reconnect`. The server also accepts
 `--bind 127.0.0.1` for local-only play.
 
+Focused shop tests cover quantity parsing, charisma pricing, item acceptance,
+keyword expressions, trade-list loading and errors, and message-template validation. They
+also check escaped percent signs, keeper-specific messages, shared-keeper room selection and precedence, and transactions
+when invalid messages are discarded.
+
+Command scenarios cover purchases by name and listing number, stock grouping and
+sorting, filtered listings, unlimited stock, carrying limits, payment, banking,
+and insufficient funds or stock. Sale and valuation scenarios cover trade rules,
+numbered items, worthless and unsellable items, depleted wands and staves,
+zero-coin transactions, sale limits, and ownership and gold transfers. Other
+scenarios exercise shop hours, locations, visibility, alignment and class
+restrictions, god-level purchases, keeper special procedures, theft protection,
+damage protection, and administrator shop displays, unknown trade types, keeper
+status and invalid keeper references, customer flags, current-room lookup,
+and number validation.
+
+Loader tests check blank and comment lines, EOF handling, and that an
+unterminated world string reports EOF instead of looping indefinitely. An
+integration test checks zone blank lines and diagnostics for truncated zone, index,
+room record, and description. A separate startup test checks malformed shop
+trade lists and their file and shop context. A complete shop-loading test
+checks annotated numeric fields and the resulting configuration; product-list
+tests cover missing object references and safe handling of invalid runtime
+product references, and another loader test covers
+the legacy fixed-length shop format.
+
+Numbered-name scenarios also exercise picking up and dropping specific objects,
+selecting visible characters, and the player-only selector in room and world
+lookups. Equipment scenarios cover class restrictions during wear and restore;
+regeneration and inventory-peek scenarios cover other class-dependent behavior.
+
 Future priorities:
 
 - Extend persistence coverage to other corrupt-file cases and additional equipment

@@ -616,8 +616,14 @@ impl DB {
 }
 
 pub fn get_number(name: &mut String) -> i32 {
-    if let Some(ppos) = name.find('.') {
-        name.split_off(ppos).parse::<i32>().unwrap_or_default()
+    if let Some((number, suffix)) = name.split_once('.') {
+        let parsed = if number.bytes().all(|c| c.is_ascii_digit()) {
+            number.parse::<i32>().unwrap_or_default()
+        } else {
+            0
+        };
+        *name = suffix.to_owned();
+        parsed
     } else {
         1
     }
@@ -808,6 +814,16 @@ pub fn object_list_new_owner(objs: &mut ObjDepot, oid: ObjId, chid: Option<CharI
 impl DB {
     /* Extract an object from the world */
     pub fn extract_obj(&mut self, chars: &mut CharDepot, objs: &mut ObjDepot, oid: ObjId) {
+        if let Some(carrier) = objs.get(oid).carried_by {
+            let carrier = chars.get(carrier);
+            if carrier.is_npc() {
+                for shop in &mut self.shop_index {
+                    if shop.keeper == carrier.get_mob_rnum() {
+                        shop.lastsort = 0;
+                    }
+                }
+            }
+        }
         let tch_id = objs.get(oid).worn_by;
         if let Some(tch_id) = tch_id {
             if let Some(eq_oid) =
@@ -1192,7 +1208,7 @@ pub fn get_player_vis<'a>(
         if inroom == FindFlags::CHAR_ROOM && ch.in_room() != i.in_room() {
             continue;
         }
-        if i.player.name.as_ref() != name {
+        if !i.player.name.eq_ignore_ascii_case(name) {
             continue;
         }
         if !can_see(descs, chars, db, ch, i) {
@@ -1273,7 +1289,7 @@ pub fn get_char_world_vis<'a>(
 
     /* 0.<name> means PC with name */
     if *number == 0 {
-        return get_player_vis(descs, chars, db, ch, name, None, FindFlags::CHAR_ROOM);
+        return get_player_vis(descs, chars, db, ch, name, None, FindFlags::CHAR_WORLD);
     }
 
     for &i_id in &db.character_list {
