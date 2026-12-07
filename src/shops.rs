@@ -33,7 +33,7 @@ use crate::interpreter::{cmd_is, find_command, is_number, one_argument, SCMD_EMO
 use crate::modify::page_string;
 use crate::structs::{
     AffectFlags, CharData, ExtraFlags, ItemType, MeRef, MobRnum, MobVnum, ObjData, ObjVnum,
-    RoomRnum, RoomVnum, Special, LVL_GOD, MAX_OBJ_AFFECT, NOBODY, NOTHING, NOWHERE,
+    RoomVnum, Special, LVL_GOD, MAX_OBJ_AFFECT, NOBODY, NOTHING, NOWHERE,
 };
 use crate::util::{can_see, can_see_obj, get_line, sprintbit};
 use crate::{an, is_set, yesno, Game, PAGE_LENGTH, TO_CHAR, TO_ROOM};
@@ -409,87 +409,71 @@ fn find_oper_num(token: &str) -> Option<usize> {
 }
 
 fn evaluate_expression(obj: &ObjData, expr: &str) -> i32 {
-    let mut ops = StackData::new();
-    let mut vals = StackData::new();
-
     if expr.is_empty() {
-        /* Allows opening ( first. */
         return 1;
     }
 
-    ops.len = 0;
-    vals.len = 0;
+    let mut ops = StackData::new();
+    let mut vals = StackData::new();
     let mut ptr = 0;
-    let mut end;
-    while !expr[ptr..].is_empty() {
-        if &expr[ptr..ptr] == " " {
-            ptr += 1;
-        } else {
-            let temp = find_oper_num(&expr[ptr..ptr]);
-            if let Some(temp) = temp {
-                if temp != OPER_OPEN_PAREN as usize {
-                    while top(&ops) > temp as i32 {
-                        evaluate_operation(&mut ops, &mut vals);
-                    }
-                }
-
-                if temp == OPER_CLOSE_PAREN as usize {
-                    let temp = pop(&mut ops);
-                    if temp != OPER_OPEN_PAREN {
-                        error!("SYSERR: Illegal parenthesis in shop keyword expression.");
-                        return 0;
-                    }
-                } else {
-                    push(&mut ops, temp as i32);
-                }
-                ptr += 1;
-            } else {
-                end = ptr;
-                while ptr < expr.len()
-                    && &expr[ptr..ptr] != " "
-                    && find_oper_num(&expr[ptr..ptr]).is_none()
-                {
-                    ptr += 1;
-                }
-                let name = &expr[end..ptr];
-
-                let mut findex = 0;
-                for (eindex, exbits) in EXTRA_BITS.iter().enumerate() {
-                    if name == *exbits {
-                        push(
-                            &mut vals,
-                            if obj.obj_flagged(ExtraFlags::from_bits_truncate(1 << eindex)) {
-                                1
-                            } else {
-                                0
-                            },
-                        );
-                        findex = eindex;
-                        break;
-                    }
-                }
-                if EXTRA_BITS[findex] == "\n" {
-                    push(
-                        &mut vals,
-                        if isname(name, obj.name.as_ref()) {
-                            1
-                        } else {
-                            0
-                        },
-                    );
+    while ptr < expr.len() {
+        let ch = expr[ptr..].chars().next().unwrap();
+        let width = ch.len_utf8();
+        if ch.is_whitespace() {
+            ptr += width;
+            continue;
+        }
+        if let Some(operator) = find_oper_num(&expr[ptr..ptr + width]) {
+            if operator != OPER_OPEN_PAREN as usize {
+                while top(&ops) > operator as i32 {
+                    evaluate_operation(&mut ops, &mut vals);
                 }
             }
+            if operator == OPER_CLOSE_PAREN as usize {
+                if top(&ops) != OPER_OPEN_PAREN {
+                    error!("SYSERR: Illegal parenthesis in shop keyword expression.");
+                    return 0;
+                }
+                pop(&mut ops);
+            } else {
+                push(&mut ops, operator as i32);
+            }
+            ptr += width;
+        } else {
+            let start = ptr;
+            while ptr < expr.len() {
+                let ch = expr[ptr..].chars().next().unwrap();
+                let width = ch.len_utf8();
+                if ch.is_whitespace() || find_oper_num(&expr[ptr..ptr + width]).is_some() {
+                    break;
+                }
+                ptr += width;
+            }
+            let name = &expr[start..ptr];
+            let extra = EXTRA_BITS
+                .iter()
+                .position(|bit| *bit != "\n" && bit.eq_ignore_ascii_case(name));
+            let matches = if let Some(index) = extra {
+                obj.obj_flagged(ExtraFlags::from_bits_truncate(1 << index))
+            } else {
+                isname(name, obj.name.as_ref())
+            };
+            push(&mut vals, i32::from(matches));
         }
     }
     while top(&ops) != NOTHING as i32 {
+        if top(&ops) == OPER_OPEN_PAREN {
+            error!("SYSERR: Illegal parenthesis in shop keyword expression.");
+            return 0;
+        }
         evaluate_operation(&mut ops, &mut vals);
     }
-    let temp = pop(&mut vals);
+    let result = pop(&mut vals);
     if top(&vals) != NOTHING as i32 {
         error!("SYSERR: Extra operands left on shop keyword expression stack.");
         return 0;
     }
-    temp
+    result
 }
 
 fn trade_with(item: &ObjData, shop: &ShopData) -> i32 {
@@ -501,19 +485,21 @@ fn trade_with(item: &ObjData, shop: &ShopData) -> i32 {
         return OBJECT_NOTOK;
     }
 
-    let mut counter = 0usize;
-
-    while shop.type_[counter].type_ != NOTHING as i32 {
-        if shop.type_[counter].type_ == item.get_obj_type() as i32 {
+    for rule in shop
+        .type_
+        .iter()
+        .take_while(|rule| rule.type_ != NOTHING as i32)
+    {
+        if rule.type_ == item.get_obj_type() as i32 {
             if item.get_obj_val(2) == 0
                 && (item.get_obj_type() == ItemType::Wand || item.get_obj_type() == ItemType::Staff)
             {
                 return OBJECT_DEAD;
             }
-        } else if evaluate_expression(item, &shop.type_[counter].keywords) != 0 {
-            return OBJECT_OK;
+            if evaluate_expression(item, &rule.keywords) != 0 {
+                return OBJECT_OK;
+            }
         }
-        counter += 1;
     }
     OBJECT_NOTOK
 }
@@ -545,18 +531,16 @@ fn shop_producing(db: &DB, objs: &ObjDepot, item_id: ObjId, shop_nr: usize) -> b
     if objs.get(item_id).get_obj_rnum() == NOTHING {
         return false;
     }
-    for counter in 0..db.shop_index[shop_nr].producing.len() {
-        if db.shop_index[shop_nr].producing[counter] == NOTHING {
-            break;
-        }
-        if same_obj(
-            objs.get(item_id),
-            &db.obj_proto[db.shop_index[shop_nr].producing[counter] as usize],
-        ) {
-            return true;
-        }
-    }
-    false
+    db.shop_index[shop_nr]
+        .producing
+        .iter()
+        .take_while(|&&rnum| rnum != NOTHING)
+        .filter_map(|&rnum| {
+            usize::try_from(rnum)
+                .ok()
+                .and_then(|index| db.obj_proto.get(index))
+        })
+        .any(|prototype| same_obj(objs.get(item_id), prototype))
 }
 
 fn transaction_amt(arg: &mut String) -> i32 {
@@ -568,7 +552,7 @@ fn transaction_amt(arg: &mut String) -> i32 {
     let mut buf = String::new();
     let buywhat = one_argument(arg, &mut buf);
     if !buywhat.is_empty() && !buf.is_empty() && is_number(&buf) {
-        arg.truncate(buf.len() + 1);
+        *arg = buywhat.trim_start().to_owned();
         return buf
             .parse::<i32>()
             .expect("should be an int (is_number said it is)");
@@ -581,9 +565,8 @@ fn times_message(obj: Option<&ObjData>, name: &str, num: i32) -> String {
     if let Some(obj) = obj {
         buf.push_str(obj.short_description.as_ref());
     } else {
-        let pos = name.find('.');
-        let ptr = if pos.is_none() { name } else { &name[1..] };
-        buf.push_str(format!("({} {}", an!(ptr), ptr).as_str());
+        let ptr = name.split_once('.').map_or(name, |(_, suffix)| suffix);
+        buf.push_str(format!("{} {}", an!(ptr), ptr).as_str());
     }
 
     if num > 1 {
@@ -653,7 +636,7 @@ fn get_hash_obj_vis(
     for l in list.iter() {
         if can_see_obj(&game.descriptors, chars, db, ch, objs.get(*l))
             && objs.get(*l).get_obj_cost() > 0
-            && last_obj.is_some_and(|last_obj| !same_obj(objs.get(last_obj), objs.get(*l)))
+            && last_obj.is_none_or(|last_obj| !same_obj(objs.get(last_obj), objs.get(*l)))
         {
             let res = {
                 qindex -= 1;
@@ -694,9 +677,8 @@ fn get_purchase_obj(
         let Some(oidv) = oid else {
             if msg {
                 let ch = chars.get(chid);
-                let buf = db.shop_index[shop_nr]
-                    .no_such_item1
-                    .replace("%s", ch.get_name());
+                let buf =
+                    format_shop_message(&db.shop_index[shop_nr].no_such_item1, ch.get_name(), None);
                 do_tell(
                     game,
                     db,
@@ -756,8 +738,7 @@ fn buy_price(
     let buyer = chars.get(buyer_id);
     (objs.get(oid).get_obj_cost() as f32
         * db.shop_index[shop_nr].profit_buy
-        * (1f32 + keeper.get_cha() as f32 - buyer.get_cha() as f32)
-        / 70f32) as i32
+        * (1f32 + (keeper.get_cha() as f32 - buyer.get_cha() as f32) / 70f32)) as i32
 }
 
 /*
@@ -775,6 +756,14 @@ fn sell_price(obj: &ObjData, shop: &ShopData, keeper: &CharData, seller: &CharDa
     }
 
     (obj.get_obj_cost() as f32 * sell_cost_modifier) as i32
+}
+
+fn invalidate_other_shop_sorts(db: &mut DB, keeper: MobRnum, current: usize) {
+    for (index, shop) in db.shop_index.iter_mut().enumerate() {
+        if index != current && shop.keeper == keeper {
+            shop.lastsort = 0;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -805,7 +794,7 @@ fn shopping_buy(
     };
     if res {
         let buf = format!(
-            "{}s A negative amount?  Try selling me something.",
+            "{} A negative amount?  Try selling me something.",
             ch.get_name()
         );
         do_tell(
@@ -844,9 +833,8 @@ fn shopping_buy(
     };
     let ch = chars.get(chid);
     if buy_price(chars, db, objs, oid, shop_nr, keeper_id, chid) > ch.get_gold() && !ch.is_god() {
-        let actbuf = db.shop_index[shop_nr]
-            .missing_cash2
-            .replace("%s", ch.get_name());
+        let actbuf =
+            format_shop_message(&db.shop_index[shop_nr].missing_cash2, ch.get_name(), None);
         do_tell(
             game,
             db,
@@ -874,6 +862,7 @@ fn shopping_buy(
                     CMD_PUKE.load(Ordering::Relaxed),
                     0,
                 );
+                return;
             }
 
             1 => {
@@ -940,7 +929,9 @@ fn shopping_buy(
             oid = oido.expect("Failed to read object");
         } else {
             obj_from_char(chars, objs.get_mut(oid));
-            db.shop_index[shop_nr].lastsort -= 1;
+            // Extraction can already have invalidated the sort count.
+            db.shop_index[shop_nr].lastsort = (db.shop_index[shop_nr].lastsort - 1).max(0);
+            invalidate_other_shop_sorts(db, chars.get(keeper_id).nr, shop_nr);
         }
         obj_to_char(objs.get_mut(oid), chars.get_mut(chid));
 
@@ -998,11 +989,11 @@ fn shopping_buy(
         let keeper = chars.get_mut(keeper_id);
         keeper.set_gold(keeper.get_gold() + goldamt);
     }
-    let ch = chars.get(chid);
-    let tempstr = times_message(Some(objs.get(ch.carrying[0])), "", bought);
+    let tempstr = times_message(Some(objs.get(last_oid)), "", bought);
 
     let tempbuf = format!("$n buys {}.", tempstr);
     let obj = oido.map(|id| objs.get(id));
+    let ch = chars.get(chid);
     act(
         &mut game.descriptors,
         chars,
@@ -1015,10 +1006,11 @@ fn shopping_buy(
         TO_ROOM,
     );
     let ch = chars.get(chid);
-    let tmpbuf = db.shop_index[0]
-        .message_buy
-        .replace("%s", ch.get_name())
-        .replace("%d", &goldamt.to_string());
+    let tmpbuf = format_shop_message(
+        &db.shop_index[shop_nr].message_buy,
+        ch.get_name(),
+        Some(goldamt),
+    );
     do_tell(
         game,
         db,
@@ -1072,7 +1064,8 @@ fn get_selling_obj(
         &ch.carrying,
     ) else {
         if msg != 0 {
-            let tbuf = db.shop_index[0].no_such_item2.replace("%s", ch.get_name());
+            let tbuf =
+                format_shop_message(&db.shop_index[shop_nr].no_such_item2, ch.get_name(), None);
 
             do_tell(
                 game,
@@ -1103,9 +1096,9 @@ fn get_selling_obj(
                 ch.get_name()
             )
         }
-        OBJECT_NOTOK => db.shop_index[shop_nr]
-            .do_not_buy
-            .replace("%s", ch.get_name()),
+        OBJECT_NOTOK => {
+            format_shop_message(&db.shop_index[shop_nr].do_not_buy, ch.get_name(), None)
+        }
         OBJECT_DEAD => {
             format!("{} {}", ch.get_name(), MSG_NO_USED_WANDSTAFF)
         }
@@ -1155,6 +1148,7 @@ fn slide_obj(
     }
     /* Extract the object if it is identical to one produced */
     if shop_producing(db, objs, oid, shop_nr) {
+        invalidate_other_shop_sorts(db, chars.get(keeper_id).nr, shop_nr);
         db.extract_obj(chars, objs, oid);
         return;
     }
@@ -1193,7 +1187,7 @@ fn sort_keeper_objs(
         db.shop_index[shop_nr].lastsort < keeper.is_carrying_n() as i32
     } {
         let keeper = chars.get(keeper_id);
-        let oid = keeper.carrying[0];
+        let oid = keeper.carrying[db.shop_index[shop_nr].lastsort as usize];
         obj_from_char(chars, objs.get_mut(oid));
         list.push(oid);
     }
@@ -1280,9 +1274,7 @@ fn shopping_sell(
     if keeper.get_gold() + db.shop_index[shop_nr].bank_account
         < sell_price(objs.get(oid), &db.shop_index[shop_nr], keeper, ch)
     {
-        let buf = db.shop_index[shop_nr]
-            .missing_cash1
-            .replace("%s", ch.get_name());
+        let buf = format_shop_message(&db.shop_index[shop_nr].missing_cash1, ch.get_name(), None);
         do_tell(
             game,
             db,
@@ -1315,9 +1307,12 @@ fn shopping_sell(
             sold += 1;
             obj_from_char(chars, objs.get_mut(oidv));
             slide_obj(game, chars, db, objs, oidv, keeper_id, shop_nr); /* Seems we don't use return value. */
+            invalidate_other_shop_sorts(db, chars.get(keeper_id).nr, shop_nr);
             oid = get_selling_obj(
                 game, chars, db, texts, objs, chid, &name, keeper_id, shop_nr, 0,
             );
+        } else {
+            break;
         }
     }
     let ch = chars.get(chid);
@@ -1378,10 +1373,11 @@ fn shopping_sell(
         TO_ROOM,
     );
     let ch = chars.get(chid);
-    let tempbuf = db.shop_index[shop_nr]
-        .message_sell
-        .replace("%s", ch.get_name())
-        .replace("%d", &goldamt.to_string());
+    let tempbuf = format_shop_message(
+        &db.shop_index[shop_nr].message_sell,
+        ch.get_name(),
+        Some(goldamt),
+    );
     do_tell(
         game,
         db,
@@ -1611,7 +1607,9 @@ pub fn shopping_list(
                 "Currently, there is nothing for sale.\r\n",
             );
         }
-        _ if !name.is_empty() && !found => {
+        Some(last_oid)
+            if !name.is_empty() && !found && !isname(&name, objs.get(last_oid).name.as_ref()) =>
+        {
             /* nothing the char was looking for was found */
             send_to_char(
                 &mut game.descriptors,
@@ -1637,6 +1635,13 @@ fn ok_shop_room(shop: &ShopData, room: RoomVnum) -> bool {
     shop.in_room.contains(&room)
 }
 
+fn keeper_shop(db: &DB, keeper: MobRnum, room: RoomVnum) -> Option<usize> {
+    db.shop_index
+        .iter()
+        .position(|shop| shop.keeper == keeper && ok_shop_room(shop, room))
+        .or_else(|| db.shop_index.iter().position(|shop| shop.keeper == keeper))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn shop_keeper(
     game: &mut Game,
@@ -1653,18 +1658,11 @@ pub fn shop_keeper(
         MeRef::Char(me_chid) => me_chid,
         _ => panic!("Unexpected MeRef type in shop_keeper"),
     };
-    let keeper = chars.get(keeper_id);
-    let shop_nr;
-    {
-        let shops = &db.shop_index;
-        let shopo = shops.iter().position(|s| s.keeper == keeper.nr);
-
-        if let Some(nr) = shopo {
-            shop_nr = nr;
-        } else {
-            return false;
-        };
-    }
+    let keeper_nr = chars.get(keeper_id).nr;
+    let room = db.get_room_vnum(chars.get(chid).in_room());
+    let Some(shop_nr) = keeper_shop(db, keeper_nr, room) else {
+        return false;
+    };
 
     if let Some(func) = db.shop_index[shop_nr].func {
         if func(game, chars, db, texts, objs, chid, me, cmd, argument) {
@@ -1674,7 +1672,11 @@ pub fn shop_keeper(
 
     if keeper_id == chid {
         if cmd != 0 {
-            db.shop_index[shop_nr].lastsort = 0;
+            for shop in &mut db.shop_index {
+                if shop.keeper == keeper_nr {
+                    shop.lastsort = 0;
+                }
+            }
         }
         return false;
     }
@@ -1757,7 +1759,7 @@ pub fn ok_damage_shopkeeper(
     if !db.is_mob(victim)
         || db.mob_index[victim.get_mob_rnum() as usize]
             .func
-            .is_some_and(|func| func as usize != shop_keeper as *const () as usize)
+            .is_none_or(|func| func as usize != shop_keeper as *const () as usize)
     {
         return true;
     }
@@ -1767,37 +1769,35 @@ pub fn ok_damage_shopkeeper(
         return true;
     }
 
-    let l = db.shop_index.len();
-    for sindex in 0..l {
-        if victim.get_mob_rnum() == db.shop_index[sindex].keeper
-            && !db.shop_index[sindex].shop_kill_chars()
-        {
-            let buf = format!("{} {}", ch.get_name(), MSG_CANT_KILL_KEEPER);
-            do_tell(
-                game,
-                db,
-                chars,
-                texts,
-                objs,
-                victim_id,
-                &buf,
-                CMD_TELL.load(Ordering::Relaxed),
-                0,
-            );
-            let ch = chars.get(chid);
-            do_action(
-                game,
-                db,
-                chars,
-                texts,
-                objs,
-                victim_id,
-                &ch.get_name().clone(),
-                CMD_SLAP.load(Ordering::Relaxed),
-                0,
-            );
-            return false;
-        }
+    let room = db.get_room_vnum(victim.in_room());
+    if keeper_shop(db, victim.get_mob_rnum(), room)
+        .is_some_and(|shop| !db.shop_index[shop].shop_kill_chars())
+    {
+        let buf = format!("{} {}", ch.get_name(), MSG_CANT_KILL_KEEPER);
+        do_tell(
+            game,
+            db,
+            chars,
+            texts,
+            objs,
+            victim_id,
+            &buf,
+            CMD_TELL.load(Ordering::Relaxed),
+            0,
+        );
+        let ch = chars.get(chid);
+        do_action(
+            game,
+            db,
+            chars,
+            texts,
+            objs,
+            victim_id,
+            &ch.get_name().clone(),
+            CMD_SLAP.load(Ordering::Relaxed),
+            0,
+        );
+        return false;
     }
 
     true
@@ -1839,8 +1839,7 @@ fn end_read_list(list: &mut Vec<ShopBuyData>, error: i32) -> usize {
 fn read_line_int(db: &DB, reader: &mut BufReader<File>, data: &mut i32) {
     let mut buf = String::new();
     if get_line(reader, &mut buf) != 0 {
-        let r = buf.parse::<i32>();
-        if let Ok(r) = r {
+        if let Some(Ok(r)) = buf.split_whitespace().next().map(str::parse::<i32>) {
             *data = r;
             return;
         }
@@ -1856,8 +1855,7 @@ fn read_line_int(db: &DB, reader: &mut BufReader<File>, data: &mut i32) {
 fn read_line_float(db: &DB, reader: &mut BufReader<File>, data: &mut f32) {
     let mut buf = String::new();
     if get_line(reader, &mut buf) != 0 {
-        let r = buf.parse::<f32>();
-        if let Ok(r) = r {
+        if let Some(Ok(r)) = buf.split_whitespace().next().map(str::parse::<f32>) {
             *data = r;
             return;
         }
@@ -1905,112 +1903,112 @@ fn read_type_list(
     list: &mut Vec<ShopBuyData>,
     new_format: bool,
     max: i32,
-) -> usize {
-    let mut error = 0;
-
+) -> Result<usize, String> {
     if !new_format {
-        return read_list(db, reader, list, false, max, LIST_TRADE);
+        return Ok(read_list(db, reader, list, false, max, LIST_TRADE));
     }
-    let mut buf = String::new();
 
+    let mut buf = String::new();
     loop {
         buf.clear();
-        reader.read_line(&mut buf).expect("Error reading shop");
-
-        let pos = buf.find(';');
-        if let Some(pos) = pos {
-            buf.truncate(pos);
+        let bytes = reader
+            .read_line(&mut buf)
+            .map_err(|err| format!("error reading trade list: {err}"))?;
+        if bytes == 0 {
+            return Err("unexpected EOF in trade list".to_owned());
+        }
+        let line = buf.split(';').next().unwrap().trim();
+        if line.is_empty() || line.starts_with('*') {
+            continue;
+        }
+        let named = ITEM_TYPES
+            .iter()
+            .take_while(|name| **name != "\n")
+            .enumerate()
+            .find(|(_, name)| {
+                line.get(..name.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+            });
+        let (num, keywords) = if let Some((index, name)) = named {
+            (index as i32, line[name.len()..].trim())
         } else {
-            buf.pop();
-        }
-
-        let mut num = NOTHING as i32;
-
-        if buf != "-1" {
-            let mut tindex = 0;
-            loop {
-                if ITEM_TYPES[tindex] == "\n" {
-                    break;
-                }
-
-                if buf == ITEM_TYPES[tindex] {
-                    num = tindex as i32;
-                    buf.push_str(ITEM_TYPES[tindex]);
-                    break;
-                }
-                tindex += 1;
-            }
-        }
-
-        // TODO ??
-        // ptr = buf;
-        // if num == NOTHING {
-        //     sscanf(buf, "{}", &num);
-        //     while (!isdigit(*ptr))
-        //     ptr + +;
-        //     while (isdigit(*ptr))
-        //     ptr + +;
-        // }
-        // while (isspace(*ptr))
-        // ptr + +;
-        // while (isspace(*(END_OF(ptr) - 1)))
-        //     * (END_OF(ptr) - 1) = '\0';
-        error += add_to_list(db, list, LIST_TRADE, &mut num);
-        // if (*ptr)
-        // BUY_WORD(list[len - 1]) = strdup(ptr);
+            let digits = line
+                .char_indices()
+                .take_while(|(index, ch)| {
+                    ch.is_ascii_digit() || (*index == 0 && (*ch == '-' || *ch == '+'))
+                })
+                .map(|(index, ch)| index + ch.len_utf8())
+                .last()
+                .unwrap_or(0);
+            let num = line[..digits]
+                .parse::<i32>()
+                .map_err(|_| format!("invalid trade type: {line:?}"))?;
+            (num, line[digits..].trim())
+        };
         if num < 0 {
             break;
         }
+        list.push(ShopBuyData {
+            type_: num,
+            keywords: Rc::from(keywords),
+        });
     }
-    end_read_list(list, error)
+    Ok(end_read_list(list, 0))
 }
 
-fn read_shop_message(mnum: i32, shr: RoomRnum, reader: &mut BufReader<File>, why: &str) -> Rc<str> {
-    let mut err = 0;
-    let mut ds = 0;
-    let mut ss = 0;
-    let tbuf;
-    let res = {
-        tbuf = fread_string(reader, why);
-        tbuf.is_empty()
-    };
-    if res {
-        return Rc::from("");
-    }
-
-    let cht = tbuf
-        .find('%')
-        .expect("Cannot find % in shop message string");
-    if &tbuf[cht + 1..cht + 2] == "s" {
-        ss += 1;
-    } else if &tbuf[cht + 1..cht + 2] == "d" && (mnum == 5 || mnum == 6) {
-        if ss == 0 {
-            error!("SYSERR: Shop #{} has before {}, message", shr, mnum);
-            err += 1;
+fn format_shop_message(template: &str, name: &str, price: Option<i32>) -> String {
+    let mut result = String::new();
+    let mut chars = template.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            result.push(ch);
+            continue;
         }
-        ds += 1;
-    } else if &tbuf[cht + 1..cht + 2] != "%" {
-        error!(
-            "SYSERR: Shop #{} has invalid format '%{}' in message #{}.",
-            shr,
-            &tbuf[cht + 1..cht + 2],
-            mnum
-        );
-        err += 1;
+        match chars.next() {
+            Some('%') => result.push('%'),
+            Some('s') => result.push_str(name),
+            Some('d') => {
+                if let Some(price) = price {
+                    result.push_str(&price.to_string());
+                } else {
+                    result.push_str("%d");
+                }
+            }
+            Some(other) => {
+                result.push('%');
+                result.push(other);
+            }
+            None => result.push('%'),
+        }
     }
+    result
+}
 
-    if ss > 1 || ds > 1 {
-        error!(
-            "SYSERR: Shop #{} has too many specifiers for message #{}. {} {}",
-            shr, mnum, ss, ds
-        );
-        err += 1;
+fn read_shop_message(mnum: i32, shr: RoomVnum, reader: &mut BufReader<File>, why: &str) -> Rc<str> {
+    let template = fread_string(reader, why);
+    let mut chars = template.chars();
+    let mut names = 0;
+    let mut prices = 0;
+    let mut valid = true;
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            continue;
+        }
+        match chars.next() {
+            Some('%') => {}
+            Some('s') => names += 1,
+            Some('d') if (mnum == 5 || mnum == 6) && names > 0 => prices += 1,
+            _ => valid = false,
+        }
     }
-
-    if err != 0 {
+    if !valid || names > 1 || prices > 1 {
+        error!(
+            "SYSERR: Shop #{} has invalid format in message #{}.",
+            shr, mnum
+        );
         return Rc::from("");
     }
-    Rc::from(tbuf)
+    Rc::from(template)
 }
 
 pub fn boot_the_shops(db: &mut DB, shop_f: File, filename: &str, _rec_count: i32) {
@@ -2074,7 +2072,12 @@ pub fn boot_the_shops(db: &mut DB, shop_f: File, filename: &str, _rec_count: i32
             read_line_float(db, &mut reader, &mut shop.profit_sell);
 
             list.clear();
-            temp = read_type_list(db, &mut reader, &mut list, new_format, MAX_TRADE) as i32;
+            temp = read_type_list(db, &mut reader, &mut list, new_format, MAX_TRADE).unwrap_or_else(
+                |err| {
+                    error!("SYSERR: {}: {}", buf2, err);
+                    process::exit(1);
+                },
+            ) as i32;
 
             for item in list.iter().take(temp as usize) {
                 shop.type_.push({
@@ -2135,7 +2138,7 @@ pub fn assign_the_shopkeepers(db: &mut DB) {
         find_command("tell").expect("Command 'tell' not found"),
         Ordering::Relaxed,
     );
-    CMD_TELL.store(
+    CMD_EMOTE.store(
         find_command("emote").expect("Command 'emote' not found"),
         Ordering::Relaxed,
     );
@@ -2148,18 +2151,22 @@ pub fn assign_the_shopkeepers(db: &mut DB) {
         Ordering::Relaxed,
     );
 
-    for shop in db.shop_index.iter_mut() {
-        if shop.keeper == NOBODY {
+    for index in 0..db.shop_index.len() {
+        let keeper = db.shop_index[index].keeper;
+        if keeper == NOBODY {
             continue;
         }
-        db.mob_index[shop.keeper as usize].func = Some(shop_keeper);
-        /* Having SHOP_FUNC() as 'shop_keeper' will cause infinite recursion. */
-        if db.mob_index[shop.keeper as usize]
-            .func
-            .is_some_and(|func| func as usize != shop_keeper as *const () as usize)
-        {
-            shop.func = db.mob_index[shop.keeper as usize].func;
+        let prior = db.shop_index[..index]
+            .iter()
+            .filter(|shop| shop.keeper == keeper)
+            .find_map(|shop| shop.func);
+        let existing = db.mob_index[keeper as usize].func;
+        if existing.is_some_and(|func| func as usize != shop_keeper as *const () as usize) {
+            db.shop_index[index].func = existing;
+        } else if db.shop_index[index].func.is_none() {
+            db.shop_index[index].func = prior;
         }
+        db.mob_index[keeper as usize].func = Some(shop_keeper);
     }
 }
 
@@ -2173,7 +2180,7 @@ fn customer_string(shop: &ShopData, detailed: bool) -> String {
                 buf.push_str(format!(", {}", TRADE_LETTERS[sindex]).as_str());
             }
         } else {
-            buf.push(if !is_set!(flag, shop.with_who) {
+            buf.push(if is_set!(flag, shop.with_who) {
                 '_'
             } else {
                 TRADE_LETTERS[sindex]
@@ -2208,8 +2215,13 @@ fn list_all_shops(game: &mut Game, chars: &mut CharDepot, db: &mut DB, chid: Cha
         let mut buf1 = String::new();
         if shop.keeper == NOBODY {
             buf1.push_str("<NONE>");
+        } else if let Some(index) = usize::try_from(shop.keeper)
+            .ok()
+            .and_then(|i| db.mob_index.get(i))
+        {
+            buf1.push_str(format!("{:6}", index.vnum).as_str());
         } else {
-            buf1.push_str(format!("{:6}", db.mob_index[shop.keeper as usize].vnum).as_str());
+            buf1.push_str("<UNKNOWN>");
         }
 
         buf.push_str(
@@ -2217,7 +2229,7 @@ fn list_all_shops(game: &mut Game, chars: &mut CharDepot, db: &mut DB, chid: Cha
                 "{:3}   {:6}   {:6}    {}   {:5}   {:5}    {}\r\n",
                 shop_nr + 1,
                 shop.vnum,
-                shop.in_room[0],
+                shop.in_room.first().copied().unwrap_or(NOWHERE),
                 buf1,
                 shop.profit_sell,
                 shop.profit_buy,
@@ -2246,7 +2258,12 @@ fn list_detailed_shop(game: &mut Game, chars: &CharDepot, db: &DB, chid: CharId,
     send_to_char(&mut game.descriptors, ch, "Rooms:      ");
     let mut column = 12; /* ^^^ strlen ^^^ */
     let mut count = 0;
-    for sindex in 0..db.shop_index[shop_nr as usize].in_room.len() {
+    for sindex in 0..db.shop_index[shop_nr as usize]
+        .in_room
+        .iter()
+        .take_while(|&&room| room != NOWHERE)
+        .count()
+    {
         count += 1;
         if sindex != 0 {
             send_to_char(&mut game.descriptors, ch, ", ");
@@ -2286,33 +2303,43 @@ fn list_detailed_shop(game: &mut Game, chars: &CharDepot, db: &DB, chid: CharId,
     }
 
     send_to_char(&mut game.descriptors, ch, "\r\nShopkeeper: ");
-    if db.shop_index[shop_nr as usize].keeper != NOBODY {
+    let shop = &db.shop_index[shop_nr as usize];
+    if shop.keeper == NOBODY {
+        send_to_char(&mut game.descriptors, ch, "<NONE>\r\n");
+    } else if let Some((prototype, index)) = usize::try_from(shop.keeper)
+        .ok()
+        .and_then(|i| db.mob_protos.get(i).zip(db.mob_index.get(i)))
+    {
         send_to_char(
             &mut game.descriptors,
             ch,
             format!(
                 "{} (#{}), Special Function: {}\r\n",
-                db.mob_protos[db.shop_index[shop_nr as usize].keeper as usize].get_name(),
-                db.mob_index[db.shop_index[shop_nr as usize].keeper as usize].vnum,
-                yesno!(db.shop_index[shop_nr as usize].func.is_some())
+                prototype.get_name(),
+                index.vnum,
+                yesno!(shop.func.is_some())
             )
             .as_str(),
         );
-        if let Some(k) = db.get_char_num(chars, db.shop_index[shop_nr as usize].keeper) {
+        if let Some(k) = db.get_char_num(chars, shop.keeper) {
             send_to_char(
                 &mut game.descriptors,
                 ch,
                 format!(
                     "Coins:      [{:9}], Bank: [{:9}] (Total: {})\r\n",
                     k.get_gold(),
-                    db.shop_index[shop_nr as usize].bank_account,
-                    k.get_gold() + db.shop_index[shop_nr as usize].bank_account
+                    shop.bank_account,
+                    k.get_gold() + shop.bank_account
                 )
                 .as_str(),
             );
-        } else {
-            send_to_char(&mut game.descriptors, ch, "<NONE>\r\n");
         }
+    } else {
+        send_to_char(
+            &mut game.descriptors,
+            ch,
+            format!("<UNKNOWN> (rnum {})\r\n", shop.keeper).as_str(),
+        );
     }
     let ptrsave;
     #[allow(clippy::blocks_in_conditions)]
@@ -2338,18 +2365,24 @@ fn list_detailed_shop(game: &mut Game, chars: &CharDepot, db: &DB, chid: CharId,
     let mut sindex = 0;
     let mut buf1 = String::new();
     let mut count = 0;
-    while db.shop_index[shop_nr as usize].shop_product(sindex) != NOTHING {
+    while db.shop_index[shop_nr as usize]
+        .producing
+        .get(sindex as usize)
+        .is_some_and(|&item| item != NOTHING)
+    {
         count += 1;
         if sindex != 0 {
             send_to_char(&mut game.descriptors, ch, ", ");
             column += 2;
         }
-        let nbuf = format!(
-            "{} (#{})",
-            db.obj_proto[db.shop_index[shop_nr as usize].shop_product(sindex) as usize]
-                .short_description,
-            db.obj_index[db.shop_index[shop_nr as usize].shop_product(sindex) as usize].vnum
-        );
+        let product = db.shop_index[shop_nr as usize].shop_product(sindex);
+        let nbuf = usize::try_from(product)
+            .ok()
+            .and_then(|index| db.obj_proto.get(index).zip(db.obj_index.get(index)))
+            .map_or_else(
+                || format!("<UNKNOWN> (rnum {})", product),
+                |(prototype, index)| format!("{} (#{})", prototype.short_description, index.vnum),
+            );
         buf1.push_str(&nbuf);
         /* Implementing word-wrapping: assumes screen-size == 80 */
         if nbuf.len() + column >= 78 && column >= 20 {
@@ -2372,7 +2405,11 @@ fn list_detailed_shop(game: &mut Game, chars: &CharDepot, db: &DB, chid: CharId,
 
     sindex = 0;
     count = 0;
-    while db.shop_index[shop_nr as usize].type_[sindex as usize].type_ != NOTHING as i32 {
+    while db.shop_index[shop_nr as usize]
+        .type_
+        .get(sindex as usize)
+        .is_some_and(|rule| rule.type_ != NOTHING as i32)
+    {
         count += 1;
 
         if sindex != 0 {
@@ -2380,9 +2417,16 @@ fn list_detailed_shop(game: &mut Game, chars: &CharDepot, db: &DB, chid: CharId,
             column += 2;
         }
 
+        let type_number = db.shop_index[shop_nr as usize].type_[sindex as usize].type_;
+        let type_name = usize::try_from(type_number)
+            .ok()
+            .and_then(|index| ITEM_TYPES.get(index))
+            .filter(|&&name| name != "\n")
+            .copied()
+            .unwrap_or("<UNKNOWN>");
         let buf1 = format!(
             "{} (#{}) [{}]",
-            ITEM_TYPES[db.shop_index[shop_nr as usize].type_[sindex as usize].type_ as usize],
+            type_name,
             db.shop_index[shop_nr as usize].type_[sindex as usize].type_,
             if !db.shop_index[shop_nr as usize].type_[sindex as usize]
                 .keywords
@@ -2458,11 +2502,12 @@ pub fn show_shops(game: &mut Game, chars: &mut CharDepot, db: &mut DB, chid: Cha
                 send_to_char(&mut game.descriptors, ch, "This isn't a shop!\r\n");
                 return;
             }
-        } else if is_number(arg) {
-            let ap = arg.parse::<i32>();
-            if let Ok(ap) = ap {
-                shop_nr = Some(ap - 1);
-            }
+        } else {
+            shop_nr = arg
+                .parse::<i32>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .filter(|&index| index >= 0 && (index as usize) < db.shop_index.len());
         }
         if let Some(shop_nr) = shop_nr {
             list_detailed_shop(game, chars, db, chid, shop_nr);
@@ -2474,4 +2519,540 @@ pub fn show_shops(game: &mut Game, chars: &mut CharDepot, db: &mut DB, chid: Cha
 
 pub fn destroy_shops(db: &mut DB) {
     db.shop_index.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_shop() -> ShopData {
+        ShopData {
+            vnum: 1,
+            producing: vec![],
+            profit_buy: 1.0,
+            profit_sell: 0.5,
+            type_: vec![],
+            no_such_item1: Rc::from(""),
+            no_such_item2: Rc::from(""),
+            missing_cash1: Rc::from(""),
+            missing_cash2: Rc::from(""),
+            do_not_buy: Rc::from(""),
+            message_buy: Rc::from(""),
+            message_sell: Rc::from(""),
+            temper1: 0,
+            bitvector: 0,
+            keeper: 0,
+            with_who: 0,
+            in_room: vec![],
+            open1: 0,
+            open2: 0,
+            close1: 0,
+            close2: 0,
+            bank_account: 0,
+            lastsort: 0,
+            func: None,
+        }
+    }
+
+    #[test]
+    fn shop_only_buys_listed_valuable_sellable_types() {
+        let mut shop = test_shop();
+        shop.type_ = vec![
+            ShopBuyData {
+                type_: ItemType::Weapon as i32,
+                keywords: Rc::from(""),
+            },
+            ShopBuyData {
+                type_: ItemType::Wand as i32,
+                keywords: Rc::from(""),
+            },
+            ShopBuyData {
+                type_: ItemType::Staff as i32,
+                keywords: Rc::from(""),
+            },
+            ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        let mut item = ObjData::default();
+        item.set_obj_type(ItemType::Weapon);
+        item.set_obj_cost(10);
+        assert_eq!(trade_with(&item, &shop), OBJECT_OK);
+        item.set_obj_type(ItemType::Armor);
+        assert_eq!(trade_with(&item, &shop), OBJECT_NOTOK);
+        item.set_obj_type(ItemType::Weapon);
+        item.set_obj_cost(0);
+        assert_eq!(trade_with(&item, &shop), OBJECT_NOVAL);
+        item.set_obj_cost(10);
+        item.set_obj_extra_bit(ExtraFlags::NOSELL);
+        assert_eq!(trade_with(&item, &shop), OBJECT_NOTOK);
+        item.set_obj_extra(ExtraFlags::empty());
+        for item_type in [ItemType::Wand, ItemType::Staff] {
+            item.set_obj_type(item_type);
+            item.set_obj_val(2, 0);
+            assert_eq!(trade_with(&item, &shop), OBJECT_DEAD);
+            item.set_obj_val(2, 1);
+            assert_eq!(trade_with(&item, &shop), OBJECT_OK);
+        }
+    }
+
+    #[test]
+    fn shop_trade_keywords_apply_to_the_matching_item_type() {
+        let mut shop = test_shop();
+        shop.type_ = vec![
+            ShopBuyData {
+                type_: ItemType::Weapon as i32,
+                keywords: Rc::from("(sword & magic) | axe"),
+            },
+            ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        let mut item = ObjData {
+            name: Rc::from("silver sword"),
+            ..ObjData::default()
+        };
+        item.set_obj_cost(10);
+        item.set_obj_type(ItemType::Weapon);
+        assert_eq!(trade_with(&item, &shop), OBJECT_NOTOK);
+        item.set_obj_extra_bit(ExtraFlags::MAGIC);
+        assert_eq!(trade_with(&item, &shop), OBJECT_OK);
+        item.set_obj_type(ItemType::Armor);
+        assert_eq!(trade_with(&item, &shop), OBJECT_NOTOK);
+        item.set_obj_type(ItemType::Weapon);
+        item.name = Rc::from("axe");
+        item.set_obj_extra(ExtraFlags::empty());
+        assert_eq!(trade_with(&item, &shop), OBJECT_OK);
+    }
+
+    #[test]
+    fn shop_keyword_expressions_handle_flags_operators_and_unicode_names() {
+        let mut item = ObjData {
+            name: Rc::from("épée sword"),
+            ..ObjData::default()
+        };
+        item.set_obj_extra_bit(ExtraFlags::MAGIC);
+        for (expr, expected) in [
+            ("", 1),
+            ("épée", 1),
+            ("MAGIC & sword", 1),
+            ("magic & axe", 0),
+            ("axe | sword", 1),
+            ("sword & ^magic", 0),
+            ("sword & ^glow", 1),
+            ("(sword | axe) & MAGIC", 1),
+            ("sword & (magic | glow)", 1),
+            ("sword & (glow | axe)", 0),
+            ("sword)", 0),
+            ("(sword", 0),
+        ] {
+            assert_eq!(evaluate_expression(&item, expr), expected, "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn shop_trade_list_loads_named_and_numeric_types_with_keywords() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, Write};
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "mud-r-shop-trade-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _temp = TempFile(path.clone());
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        write!(
+            file,
+            "weapon (sword & magic) ; comment\n3 ^glow\nARMOR\n-1\nAFTER\n"
+        )
+        .unwrap();
+        file.rewind().unwrap();
+        let mut reader = BufReader::new(file);
+        let mut texts = TextDepot::default();
+        let db = DB::new(&mut texts);
+        let mut rules = Vec::new();
+
+        let count = read_type_list(&db, &mut reader, &mut rules, true, MAX_TRADE).unwrap();
+
+        assert_eq!(count, 4);
+        assert_eq!(rules[0].type_, ItemType::Weapon as i32);
+        assert_eq!(rules[0].keywords.as_ref(), "(sword & magic)");
+        assert_eq!(rules[1].type_, ItemType::Wand as i32);
+        assert_eq!(rules[1].keywords.as_ref(), "^glow");
+        assert_eq!(rules[2].type_, ItemType::Armor as i32);
+        assert_eq!(rules[2].keywords.as_ref(), "");
+        assert_eq!(rules[3].type_, NOTHING as i32);
+        let mut next = String::new();
+        reader.read_line(&mut next).unwrap();
+        assert_eq!(next, "AFTER\n");
+        let mut shop = test_shop();
+        shop.type_ = rules;
+        let mut sword = ObjData {
+            name: Rc::from("silver sword"),
+            ..ObjData::default()
+        };
+        sword.set_obj_type(ItemType::Weapon);
+        sword.set_obj_cost(10);
+        assert_eq!(trade_with(&sword, &shop), OBJECT_NOTOK);
+        sword.set_obj_extra_bit(ExtraFlags::MAGIC);
+        assert_eq!(trade_with(&sword, &shop), OBJECT_OK);
+    }
+
+    #[test]
+    fn shop_loader_reads_complete_annotated_numeric_fields() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, Write};
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "mud-r-shop-complete-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _temp = TempFile(path.clone());
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        write!(file, "CircleMUD v3.0 Shop File~\n#42~\n 1000 ; product\n -1 ; end products\n 1.25 ; purchase factor\n 0.50 ; sale factor\nWEAPON magic\n-1\n%s missing stock~\n%s missing item~\n%s not buying~\n%s keeper broke~\n%s customer broke~\n%s buy %d~\n%s sell %d~\n 1 ; temper\n 2 ; flags\n 2000 ; keeper\n 4 ; restrictions\n 3001 ; room\n -1 ; end rooms\n 8 ; open\n 12 ; close\n 15 ; reopen\n 18 ; close\n$~\n").unwrap();
+        file.rewind().unwrap();
+        let mut texts = TextDepot::default();
+        let mut db = DB::new(&mut texts);
+        db.obj_index.push(crate::structs::IndexData {
+            vnum: 1000,
+            number: 0,
+            func: None,
+        });
+        db.mob_index.push(crate::structs::IndexData {
+            vnum: 2000,
+            number: 0,
+            func: None,
+        });
+        boot_the_shops(&mut db, file, "fixture.shp", 1);
+        assert_eq!(db.shop_index.len(), 1);
+        let shop = &db.shop_index[0];
+        assert_eq!(shop.vnum, 42);
+        assert_eq!(shop.producing, vec![0, NOTHING]);
+        assert_eq!((shop.profit_buy, shop.profit_sell), (1.25, 0.5));
+        assert_eq!(shop.type_[0].type_, ItemType::Weapon as i32);
+        assert_eq!(shop.type_[0].keywords.as_ref(), "magic");
+        assert_eq!(shop.type_[1].type_, NOTHING as i32);
+        assert_eq!(
+            (shop.temper1, shop.bitvector, shop.keeper, shop.with_who),
+            (1, 2, 0, 4)
+        );
+        assert_eq!(shop.in_room, vec![3001, NOWHERE]);
+        assert_eq!(
+            (shop.open1, shop.close1, shop.open2, shop.close2),
+            (8, 12, 15, 18)
+        );
+        assert_eq!(shop.message_buy.as_ref(), "%s buy %d");
+        assert_eq!(shop.message_sell.as_ref(), "%s sell %d");
+    }
+
+    #[test]
+    fn shop_product_list_skips_unknown_objects_without_stopping_early() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, Write};
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "mud-r-shop-products-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _temp = TempFile(path.clone());
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        write!(file, "9999\n1000\n9998\n-1\nAFTER\n").unwrap();
+        file.rewind().unwrap();
+        let mut reader = BufReader::new(file);
+        let mut texts = TextDepot::default();
+        let mut db = DB::new(&mut texts);
+        db.obj_index.push(crate::structs::IndexData {
+            vnum: 1000,
+            number: 0,
+            func: None,
+        });
+        let mut products = Vec::new();
+        assert_eq!(
+            read_list(
+                &db,
+                &mut reader,
+                &mut products,
+                true,
+                MAX_PROD,
+                LIST_PRODUCE
+            ),
+            2
+        );
+        assert_eq!(
+            products.iter().map(|item| item.type_).collect::<Vec<_>>(),
+            vec![0, NOTHING as i32]
+        );
+        let mut next = String::new();
+        reader.read_line(&mut next).unwrap();
+        assert_eq!(next, "AFTER\n");
+    }
+
+    #[test]
+    fn shop_loader_reads_legacy_fixed_length_lists() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, Write};
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "mud-r-shop-legacy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _temp = TempFile(path.clone());
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        write!(file, "#43~\n1000\n-1\n-1\n-1\n-1\n1.25\n0.5\n5\n9\n-1\n-1\n-1\n%s missing stock~\n%s missing item~\n%s not buying~\n%s keeper broke~\n%s customer broke~\n%s buy %d~\n%s sell %d~\n0\n0\n2000\n0\n3001\n8\n12\n15\n18\n$~\n").unwrap();
+        file.rewind().unwrap();
+        let mut texts = TextDepot::default();
+        let mut db = DB::new(&mut texts);
+        db.obj_index.push(crate::structs::IndexData {
+            vnum: 1000,
+            number: 0,
+            func: None,
+        });
+        db.mob_index.push(crate::structs::IndexData {
+            vnum: 2000,
+            number: 0,
+            func: None,
+        });
+        boot_the_shops(&mut db, file, "legacy.shp", 1);
+        assert_eq!(db.shop_index.len(), 1);
+        let shop = &db.shop_index[0];
+        assert_eq!(shop.vnum, 43);
+        assert_eq!(shop.producing, vec![0, NOTHING]);
+        assert_eq!((shop.profit_buy, shop.profit_sell), (1.25, 0.5));
+        assert_eq!(
+            shop.type_.iter().map(|rule| rule.type_).collect::<Vec<_>>(),
+            vec![
+                ItemType::Weapon as i32,
+                ItemType::Armor as i32,
+                NOTHING as i32
+            ]
+        );
+        assert_eq!(shop.keeper, 0);
+        assert_eq!(shop.in_room, vec![3001, NOWHERE]);
+        assert_eq!(
+            (shop.open1, shop.close1, shop.open2, shop.close2),
+            (8, 12, 15, 18)
+        );
+        assert_eq!(shop.message_buy.as_ref(), "%s buy %d");
+    }
+
+    #[test]
+    fn shop_trade_list_reports_malformed_and_truncated_entries() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, Write};
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "mud-r-shop-errors-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _temp = TempFile(path.clone());
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        for (contents, expected) in [
+            ("weapon magic\n", "unexpected EOF"),
+            ("bogus type\n-1\n", "invalid trade type"),
+            ("999999999999999999999\n-1\n", "invalid trade type"),
+        ] {
+            file.set_len(0).unwrap();
+            file.rewind().unwrap();
+            file.write_all(contents.as_bytes()).unwrap();
+            file.rewind().unwrap();
+            let mut reader = BufReader::new(file.try_clone().unwrap());
+            let mut texts = TextDepot::default();
+            let db = DB::new(&mut texts);
+            let err =
+                read_type_list(&db, &mut reader, &mut Vec::new(), true, MAX_TRADE).unwrap_err();
+            assert!(err.contains(expected), "{err:?}");
+        }
+        file.set_len(0).unwrap();
+        file.rewind().unwrap();
+        file.write_all(b"* comment\n\n; another comment\nweapon magic\n-1\n")
+            .unwrap();
+        file.rewind().unwrap();
+        let mut reader = BufReader::new(file);
+        let mut texts = TextDepot::default();
+        let db = DB::new(&mut texts);
+        let mut rules = Vec::new();
+        assert_eq!(
+            read_type_list(&db, &mut reader, &mut rules, true, MAX_TRADE).unwrap(),
+            2
+        );
+        assert_eq!(rules[0].keywords.as_ref(), "magic");
+        assert_eq!(rules[1].type_, NOTHING as i32);
+    }
+
+    #[test]
+    fn shop_message_loader_validates_all_format_specifiers() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, Write};
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "mud-r-shop-message-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _temp = TempFile(path.clone());
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        write!(file, "No placeholders~\n%s pays %d, 100%%~\n%s and %s~\n%d before %s~\n%s bad %q~\n%s trailing %~\n%s é%é~\n").unwrap();
+        file.rewind().unwrap();
+        let mut reader = BufReader::new(file);
+        for (mnum, expected) in [
+            (0, "No placeholders"),
+            (5, "%s pays %d, 100%%"),
+            (0, ""),
+            (5, ""),
+            (0, ""),
+            (0, ""),
+            (0, ""),
+        ] {
+            assert_eq!(
+                read_shop_message(mnum, 1, &mut reader, "test").as_ref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn shopkeeper_command_ids_match_their_commands() {
+        let mut texts = TextDepot::default();
+        let mut db = DB::new(&mut texts);
+        assign_the_shopkeepers(&mut db);
+        assert_eq!(
+            CMD_TELL.load(Ordering::Relaxed),
+            find_command("tell").unwrap()
+        );
+        assert_eq!(
+            CMD_EMOTE.load(Ordering::Relaxed),
+            find_command("emote").unwrap()
+        );
+    }
+
+    #[test]
+    fn transaction_message_formats_numbered_item_names() {
+        assert_eq!(times_message(None, "sword", 1), "a sword");
+        assert_eq!(times_message(None, "2.sword", 2), "a sword (x 2)");
+        assert_eq!(times_message(None, "12.amulet", 1), "an amulet");
+    }
+
+    #[test]
+    fn transaction_quantity_preserves_the_item_argument() {
+        for (input, quantity, item) in [
+            ("5 sword", 5, "sword"),
+            ("5 3", 5, "3"),
+            ("  2   brass key", 2, "brass key"),
+            ("-2 sword", -2, "sword"),
+            ("0 sword", 0, "sword"),
+            ("3", 1, "3"),
+            ("sword", 1, "sword"),
+        ] {
+            let mut argument = input.to_string();
+            assert_eq!(transaction_amt(&mut argument), quantity, "{input:?}");
+            assert_eq!(argument.trim(), item, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn buy_price_applies_charisma_as_a_fraction_of_the_base_price() {
+        let mut texts = TextDepot::default();
+        let mut db = DB::new(&mut texts);
+        db.shop_index.push(test_shop());
+        let mut chars = CharDepot::default();
+        let keeper = chars.push(CharData::default());
+        let buyer = chars.push(CharData::default());
+        let mut objs = ObjDepot::default();
+        let mut item = ObjData::default();
+        item.set_obj_cost(700);
+        let item = objs.push(item);
+        for (keeper_cha, buyer_cha, expected) in [(15, 15, 700), (15, 10, 750), (10, 15, 650)] {
+            chars.get_mut(keeper).set_cha(keeper_cha);
+            chars.get_mut(buyer).set_cha(buyer_cha);
+            assert_eq!(
+                buy_price(&chars, &db, &objs, item, 0, keeper, buyer),
+                expected
+            );
+        }
+    }
 }
