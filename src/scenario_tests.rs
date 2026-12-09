@@ -8603,7 +8603,7 @@ fn strength_checks_spell_level_boundary_and_exceptional_strength() {
             let effect = player.affected[0];
             let duration = effect.duration;
             assert_eq!(duration, 9);
-            assert_eq!(effect.modifier, bonus as i8);
+            assert_eq!(effect.modifier, bonus);
         }
         let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
         assert_eq!(output.contains("You feel stronger!"), bonus != 0);
