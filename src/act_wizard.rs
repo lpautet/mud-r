@@ -1767,7 +1767,7 @@ pub fn do_stat(
             let mut tmp_store = CharFileU::default();
             clear_char(&mut loaded_victim);
             if db.load_char(&buf2, &mut tmp_store).is_some() {
-                store_to_char(texts, &tmp_store, &mut loaded_victim);
+                store_to_char(texts, objs, &tmp_store, &mut loaded_victim);
                 loaded_victim.player.time.logon = tmp_store.last_logon;
                 let loaded_victim_id = chars.push(loaded_victim);
                 db.char_to_room(chars, objs, loaded_victim_id, 0);
@@ -5507,7 +5507,7 @@ pub fn do_set(
             player_i.is_some()
         };
         if res {
-            store_to_char(texts, &tmp_store, &mut cbuf);
+            store_to_char(texts, objs, &tmp_store, &mut cbuf);
             let ch = chars.get(chid);
             if cbuf.get_level() >= ch.get_level() {
                 send_to_char(&mut game.descriptors, ch, "Sorry, you can't do that.\r\n");

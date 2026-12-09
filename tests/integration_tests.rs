@@ -29,13 +29,8 @@ fn test_syntax_check_mode() {
         .output()
         .expect("Failed to execute command");
 
-    // In check mode, the program should exit early
-    // We expect it to either succeed or fail gracefully
     let stderr = String::from_utf8_lossy(&output.stderr);
-
-    // Should not crash with panic
-    assert!(!stderr.contains("panic"));
-    assert!(!stderr.contains("GURU MEDITATION"));
+    assert!(output.status.success(), "syntax check failed: {stderr}");
 }
 
 #[test]

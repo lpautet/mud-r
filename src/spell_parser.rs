@@ -22,7 +22,7 @@ use crate::handler::{
     generic_find, get_char_vis, get_obj_in_list_vis, get_obj_in_list_vis2, get_obj_vis, isname,
     FindFlags,
 };
-use crate::interpreter::{any_one_arg, is_abbrev, one_argument};
+use crate::interpreter::{is_abbrev, one_argument};
 use crate::magic::{
     mag_affects, mag_alter_objs, mag_areas, mag_creations, mag_damage, mag_groups, mag_masses,
     mag_points, mag_summons, mag_unaffects,
@@ -320,8 +320,8 @@ fn say_spell(
     let mut ofs = 0;
     while ofs < lbuf.len() {
         let mut found = false;
-        for syl in SYLS.iter() {
-            if syl.org == &lbuf[ofs..] {
+        for syl in SYLS.iter().filter(|syl| !syl.org.is_empty()) {
+            if lbuf[ofs..].starts_with(syl.org) {
                 buf.push_str(syl.news); /* strcat: BAD */
                 ofs += syl.org.len();
                 found = true;
@@ -331,7 +331,7 @@ fn say_spell(
         /* i.e., we didn't find a match in SYLS[] */
         if !found {
             error!("No entry in Syllable table for substring of '{}'", lbuf);
-            ofs += 1;
+            ofs += lbuf[ofs..].chars().next().unwrap().len_utf8();
         }
     }
     let mut buf1 = String::new();
@@ -412,6 +412,7 @@ fn say_spell(
     let ch = chars.get(chid);
     if let Some(tch_id) = tch_id {
         if tch_id != chid && chars.get(tch_id).in_room() == ch.in_room() {
+            buf1.clear();
             buf1.push_str(
                 format!(
                     "$n stares at you and utters the words, '{}'.",
@@ -455,7 +456,10 @@ pub fn skill_name(db: &DB, num: i32) -> &'static str {
 }
 
 pub fn find_skill_num(db: &DB, name: &str) -> Option<i32> {
-    let mut ok;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
     for (skindex, spell) in db
         .spell_info
         .iter()
@@ -466,27 +470,15 @@ pub fn find_skill_num(db: &DB, name: &str) -> Option<i32> {
         if is_abbrev(name, spell.name) {
             return Some(skindex as i32);
         }
-
-        ok = true;
-        let tempbuf = spell.name;
-        let mut first = String::new();
-        let mut first2 = String::new();
-        let mut temp = any_one_arg(tempbuf, &mut first);
-        let mut temp2 = any_one_arg(name, &mut first2);
-        while !first.is_empty() && !first2.is_empty() && ok {
-            if !is_abbrev(&first2, &first) {
-                ok = false;
-                continue;
-            }
-            temp = any_one_arg(temp, &mut first);
-            temp2 = any_one_arg(temp2, &mut first2);
-        }
-
-        if ok && first2.is_empty() {
+        let mut spell_words = spell.name.split_whitespace();
+        if name.split_whitespace().all(|word| {
+            spell_words
+                .next()
+                .is_some_and(|candidate| is_abbrev(word, candidate))
+        }) {
             return Some(skindex as i32);
         }
     }
-
     None
 }
 
@@ -863,11 +855,9 @@ pub fn mag_objectmagic(
                  */
                 let ch = chars.get(chid);
                 if has_spell_routine(db, obj.get_obj_val(3), MAG_MASSES | MAG_AREAS) {
-                    let mut i = db.world[ch.in_room() as usize].peoples.len();
-                    while i > 0 {
-                        i -= 1;
-                        let obj = objs.get(oid);
-                        let spellnum = obj.get_obj_val(i);
+                    let count = db.world[ch.in_room() as usize].peoples.len();
+                    let spellnum = obj.get_obj_val(3);
+                    for _ in 0..count {
                         call_magic(
                             game, chars, db, texts, objs, chid, None, None, spellnum, k, CAST_STAFF,
                         );
@@ -1150,7 +1140,7 @@ pub fn mag_objectmagic(
             let tobj_id = tobj.map(|o| o.id());
             let ch = chars.get_mut(chid);
             ch.set_wait_state(PULSE_VIOLENCE as i32);
-            for i in 1..3 {
+            for i in 1..=3 {
                 let obj = objs.get(oid);
                 let spellnum = obj.get_obj_val(i);
                 let level = obj.get_obj_val(0) as u8;
@@ -1213,7 +1203,7 @@ pub fn mag_objectmagic(
             }
             let ch = chars.get_mut(chid);
             ch.set_wait_state(PULSE_VIOLENCE as i32);
-            for i in 1..3 {
+            for i in 1..=3 {
                 let obj = objs.get(oid);
                 let spellnum = obj.get_obj_val(i);
                 let level = obj.get_obj_val(0) as u8;
@@ -1369,6 +1359,38 @@ pub fn cast_spell(
  * the spell can be cast, checks for sufficient mana and subtracts it, and
  * passes control to cast_spell().
  */
+#[cfg(test)]
+thread_local! {
+    static CAST_ROLL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_cast_roll<T>(roll: u32, f: impl FnOnce() -> T) -> T {
+    struct ResetRoll;
+    impl Drop for ResetRoll {
+        fn drop(&mut self) {
+            CAST_ROLL.with(|value| value.set(None));
+        }
+    }
+    assert!(roll <= 101);
+    CAST_ROLL.with(|value| {
+        assert!(value.get().is_none());
+        value.set(Some(roll));
+    });
+    let _reset = ResetRoll;
+    let result = f();
+    CAST_ROLL.with(|value| assert!(value.get().is_none(), "cast roll was not used"));
+    result
+}
+
+fn cast_roll() -> u32 {
+    #[cfg(test)]
+    if let Some(roll) = CAST_ROLL.with(|value| value.take()) {
+        return roll;
+    }
+    rand_number(0, 101)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn do_cast(
     game: &mut Game,
@@ -1574,7 +1596,7 @@ pub fn do_cast(
     }
 
     /* You throws the dice and you takes your chances.. 101% is total failure */
-    if rand_number(0, 101) > ch.get_skill(spellnum) as u32 {
+    if cast_roll() > ch.get_skill(spellnum) as u32 {
         let ch = chars.get_mut(chid);
         ch.set_wait_state(PULSE_VIOLENCE as i32);
         let ch = chars.get(chid);

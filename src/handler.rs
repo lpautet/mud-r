@@ -96,7 +96,7 @@ pub fn isname(txt: &str, namelist: &str) -> bool {
 fn affect_modify(ch: &mut CharData, loc: ApplyType, _mod: i16, bitv: AffectFlags, add: bool) {
     let mut _mod = _mod;
     if add {
-        ch.set_aff_flags(bitv);
+        ch.set_aff_flags_bits(bitv);
     } else {
         ch.remove_aff_flags(bitv);
         _mod = -_mod;
@@ -268,7 +268,13 @@ pub fn affect_to_char(objs: &ObjDepot, ch: &mut CharData, af: AffectedType) {
  * affect_location_apply
  */
 pub fn affect_remove(objs: &ObjDepot, ch: &mut CharData, af: AffectedType) {
+    let index = ch
+        .affected
+        .iter()
+        .position(|existing| *existing == af)
+        .expect("effect to remove must belong to character");
     affect_modify(ch, af.location, af.modifier as i16, af.bitvector, false);
+    ch.affected.remove(index);
     affect_total(objs, ch);
 }
 

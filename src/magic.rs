@@ -47,6 +47,38 @@ use crate::{Game, TO_CHAR, TO_ROOM};
  * saving throw instead of the random number of the character as
  * in some other systems.
  */
+#[cfg(test)]
+thread_local! {
+    static SAVING_ROLL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_saving_roll<T>(roll: u32, f: impl FnOnce() -> T) -> T {
+    struct ResetRoll;
+    impl Drop for ResetRoll {
+        fn drop(&mut self) {
+            SAVING_ROLL.with(|value| value.set(None));
+        }
+    }
+    assert!(roll <= 99);
+    SAVING_ROLL.with(|value| {
+        assert!(value.get().is_none());
+        value.set(Some(roll));
+    });
+    let _reset = ResetRoll;
+    let result = f();
+    SAVING_ROLL.with(|value| assert!(value.get().is_none(), "saving roll was not used"));
+    result
+}
+
+fn saving_roll() -> u32 {
+    #[cfg(test)]
+    if let Some(roll) = SAVING_ROLL.with(|value| value.take()) {
+        return roll;
+    }
+    rand_number(0, 99)
+}
+
 pub fn mag_savingthrow(ch: &CharData, type_: i32, modifier: i32) -> bool {
     /* NPCs use warrior tables according to some book */
     let mut class_sav = Class::Warrior;
@@ -60,7 +92,7 @@ pub fn mag_savingthrow(ch: &CharData, type_: i32, modifier: i32) -> bool {
     save += modifier;
 
     /* Throwing a 0 is always a failure. */
-    if max(1, save) < rand_number(0, 99) as i32 {
+    if max(1, save) < saving_roll() as i32 {
         return true;
     }
 
@@ -72,31 +104,30 @@ pub fn mag_savingthrow(ch: &CharData, type_: i32, modifier: i32) -> bool {
 pub fn affect_update(game: &mut Game, chars: &mut CharDepot, db: &mut DB, objs: &mut ObjDepot) {
     for &i_id in &db.character_list.clone() {
         let i = chars.get(i_id);
-        let mut last_type_notification = -1;
         let mut list = i.affected.clone();
+        let original = list.clone();
+        let mut index = 0;
         list.retain_mut(|af| {
+            let next = original.get(index + 1);
+            index += 1;
             if af.duration >= 1 {
                 af.duration -= 1;
-                last_type_notification = -1;
                 true
             } else if af.duration == -1 {
-                /* No action */
-                af.duration = -1; /* GODs only! unlimited */
-                last_type_notification = -1;
+                /* GODs only: unlimited duration. */
                 true
             } else {
                 if af._type > 0
                     && af._type <= MAX_SPELLS as i16
-                    && af._type != last_type_notification
+                    && next.is_none_or(|next| next._type != af._type || next.duration > 0)
                 {
                     if let Some(wear_off_msg) = db.spell_info[af._type as usize].wear_off_msg {
                         let i = chars.get(i_id);
                         send_to_char(
                             &mut game.descriptors,
                             i,
-                            format!("{}\r\n", wear_off_msg,).as_str(),
+                            format!("{}\r\n", wear_off_msg).as_str(),
                         );
-                        last_type_notification = af._type;
                     }
                 }
                 let i = chars.get_mut(i_id);
@@ -190,6 +221,7 @@ pub fn mag_damage(
     let victim = chars.get(victim_id);
     let mut dam = 0;
     let mut victim = victim;
+    let mut actual_victim_id = victim_id;
 
     match spellnum {
         /* Mostly mages */
@@ -242,6 +274,7 @@ pub fn mag_damage(
             dam = dice(6, 8) + 6;
             if ch.is_evil() {
                 victim = ch;
+                actual_victim_id = chid;
                 dam = (ch.get_hit() - 1) as i32;
             } else if victim.is_good() {
                 act(
@@ -262,6 +295,7 @@ pub fn mag_damage(
             dam = dice(6, 8) + 6;
             if ch.is_good() {
                 victim = ch;
+                actual_victim_id = chid;
                 dam = (ch.get_hit() - 1) as i32;
             } else if victim.is_evil() {
                 act(
@@ -308,7 +342,16 @@ pub fn mag_damage(
     }
 
     /* and finally, inflict the damage */
-    game.damage(chars, db, texts, objs, chid, victim_id, dam, spellnum)
+    game.damage(
+        chars,
+        db,
+        texts,
+        objs,
+        chid,
+        actual_victim_id,
+        dam,
+        spellnum,
+    )
 }
 
 /*
@@ -711,7 +754,8 @@ pub fn mag_groups(
         );
     }
     let k = chars.get(k_id);
-    if k_id != chid && k.aff_flagged(AffectFlags::GROUP) {
+    if k_id != chid && k.in_room() == chars.get(chid).in_room() && k.aff_flagged(AffectFlags::GROUP)
+    {
         perform_mag_groups(
             game, chars, db, texts, objs, level, chid, k_id, spellnum, savetype,
         );
@@ -881,6 +925,38 @@ const MAG_SUMMON_FAIL_MSGS: [&str; 8] = [
 const MOB_CLONE: i32 = 10;
 const MOB_ZOMBIE: i32 = 11;
 
+#[cfg(test)]
+thread_local! {
+    static SUMMON_ROLL: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_summon_roll<T>(roll: u32, f: impl FnOnce() -> T) -> T {
+    struct ResetRoll;
+    impl Drop for ResetRoll {
+        fn drop(&mut self) {
+            SUMMON_ROLL.with(|value| value.set(None));
+        }
+    }
+    assert!(roll <= 101);
+    SUMMON_ROLL.with(|value| {
+        assert!(value.get().is_none());
+        value.set(Some(roll));
+    });
+    let _reset = ResetRoll;
+    let result = f();
+    SUMMON_ROLL.with(|value| assert!(value.get().is_none(), "summon roll was not used"));
+    result
+}
+
+fn summon_roll() -> u32 {
+    #[cfg(test)]
+    if let Some(roll) = SUMMON_ROLL.with(|value| value.take()) {
+        return roll;
+    }
+    rand_number(0, 101)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn mag_summons(
     game: &mut Game,
@@ -949,7 +1025,7 @@ pub fn mag_summons(
         );
         return;
     }
-    if rand_number(0, 101) < pfail {
+    if summon_roll() < pfail {
         send_to_char(
             &mut game.descriptors,
             ch,
@@ -1001,9 +1077,9 @@ pub fn mag_summons(
             let oid = oid.expect("oid should be present if we handle corpse");
             for tobjid in objs.get(oid).contains.clone() {
                 obj_from_obj(chars, objs, tobjid);
-                let ch = chars.get_mut(chid);
+                let mob = chars.get_mut(mob_id);
                 let tobj = objs.get_mut(tobjid);
-                obj_to_char(tobj, ch);
+                obj_to_char(tobj, mob);
             }
             db.extract_obj(chars, objs, oid);
         }
@@ -1044,7 +1120,10 @@ pub fn mag_points(
             return;
         }
     }
-    victim.set_hit(min(victim.get_max_hit(), victim.get_hit() + healing as i16));
+    victim.set_hit(min(
+        i32::from(victim.get_max_hit()),
+        i32::from(victim.get_hit()) + healing,
+    ) as i16);
     victim.set_move(min(victim.get_max_move(), victim.get_move() + move_));
     update_pos(victim);
 }
@@ -1197,18 +1276,18 @@ pub fn mag_alter_objs(
         SPELL_REMOVE_CURSE => {
             if objs.get(oid).obj_flagged(ExtraFlags::NODROP) {
                 objs.get_mut(oid).remove_obj_extra_bit(ExtraFlags::NODROP);
-            }
-            if objs.get(oid).get_obj_type() == ItemType::Weapon {
-                objs.get_mut(oid).incr_obj_val(2);
+                if objs.get(oid).get_obj_type() == ItemType::Weapon {
+                    objs.get_mut(oid).incr_obj_val(2);
+                }
                 to_char = "$p briefly glows blue.";
             }
         }
 
         SPELL_REMOVE_POISON
-            if ((objs.get(oid).get_obj_type() == ItemType::Drinkcon)
-                || ((objs.get(oid).get_obj_type() == ItemType::Fountain)
-                    || (objs.get(oid).get_obj_type() == ItemType::Food)
-                        && objs.get(oid).get_obj_val(3) != 0)) =>
+            if matches!(
+                objs.get(oid).get_obj_type(),
+                ItemType::Drinkcon | ItemType::Fountain | ItemType::Food
+            ) && objs.get(oid).get_obj_val(3) != 0 =>
         {
             objs.get_mut(oid).set_obj_val(3, 0);
             to_char = "$p steams briefly.";

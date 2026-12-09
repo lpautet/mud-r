@@ -3691,7 +3691,7 @@ pub fn nanny(
                 let player_i = db.load_char(tmp_name, &mut tmp_store);
                 if let Some(player_i) = player_i {
                     let character = chars.get_mut(character_id);
-                    store_to_char(texts, &tmp_store, character);
+                    store_to_char(texts, objs, &tmp_store, character);
                     character.set_pfilepos(player_i as i32);
 
                     if character.plr_flagged(PLR_DELETED) {

@@ -6402,7 +6402,7 @@ fn new_characters_receive_distinct_ids_that_survive_reload() {
         let mut record = CharFileU::default();
         assert!(reloaded.load_char(name, &mut record).is_some());
         let mut player = CharData::default();
-        store_to_char(&mut world.texts, &record, &mut player);
+        store_to_char(&mut world.texts, &world.objs, &record, &mut player);
         assert_eq!(player.get_idnum(), expected);
     }
 }
@@ -6453,7 +6453,7 @@ fn switched_player_is_saved_when_connection_closes() {
     let mut record = CharFileU::default();
     assert_eq!(db.load_char("alice", &mut record), Some(0));
     let mut restored = CharData::default();
-    store_to_char(&mut world.texts, &record, &mut restored);
+    store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
     assert_eq!(restored.get_title().as_ref(), "Keeper of the Gate");
 }
 
@@ -6491,7 +6491,7 @@ fn player_record_survives_save_and_reload() {
     let mut record = CharFileU::default();
     assert_eq!(reloaded_db.load_char("alice", &mut record), Some(0));
     let mut restored = CharData::default();
-    store_to_char(&mut world.texts, &record, &mut restored);
+    store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
     assert_eq!(restored.get_name().as_ref(), "Alice");
     assert_eq!(restored.get_gold(), 137);
     assert_eq!(restored.get_exp(), 2468);
@@ -7573,7 +7573,7 @@ fn isolated_inventory_worker() {
         let mut record = CharFileU::default();
         assert_eq!(player_db.load_char("alice", &mut record), Some(0));
         let mut saved_player = CharData::default();
-        store_to_char(&mut after.texts, &record, &mut saved_player);
+        store_to_char(&mut after.texts, &after.objs, &record, &mut saved_player);
         assert_eq!(
             (saved_player.get_gold(), saved_player.get_bank_gold()),
             (remaining_gold, remaining_bank)
@@ -8053,4 +8053,6096 @@ fn container_commands_respect_closed_state_and_transfer_contents() {
     assert!(world.chars.get(world.player).carrying.contains(&world.key));
     assert!(!world.objs.get(bag).contains.contains(&world.key));
     assert_eq!(world.objs.get(world.key).in_obj, None);
+}
+
+#[test]
+fn invisibility_expires_and_restores_visibility_and_armor() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    let base_ac = world.chars.get(world.player).get_ac();
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_INVISIBLE,
+        0,
+    );
+    let player = world.chars.get(world.player);
+    assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(player.get_ac(), base_ac - 40);
+    assert_eq!(player.affected.len(), 1);
+    world.chars.get_mut(world.player).affected[0].duration = 1;
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    assert!(world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::INVISIBLE));
+    let duration = world.chars.get(world.player).affected[0].duration;
+    assert_eq!(duration, 0);
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let player = world.chars.get(world.player);
+    assert!(player.affected.is_empty());
+    assert!(!player.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(player.get_ac(), base_ac);
+}
+
+#[test]
+fn saving_a_character_preserves_active_spell_effects() {
+    let mut world = TestWorld::new();
+    let (_temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    world.db.create_entry("Alice");
+    world.chars.get_mut(world.player).pfilepos = 0;
+    let base_ac = world.chars.get(world.player).get_ac();
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_INVISIBLE,
+        0,
+    );
+    let duration = world.chars.get(world.player).affected[0].duration;
+    save_char(
+        &mut world.game.descriptors,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+    );
+    let player = world.chars.get(world.player);
+    assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(player.get_ac(), base_ac - 40);
+    assert_eq!(player.affected.len(), 1);
+    let restored_duration = player.affected[0].duration;
+    assert_eq!(restored_duration, duration);
+}
+
+#[test]
+fn saved_spell_effects_restore_flags_and_modifiers_on_load() {
+    let mut world = TestWorld::new();
+    let (_temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    world.db.create_entry("Alice");
+    world.chars.get_mut(world.player).pfilepos = 0;
+    world.chars.get_mut(world.player).set_ac(100);
+    for spell in [crate::spells::SPELL_INVISIBLE, crate::spells::SPELL_BLESS] {
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+    }
+    assert!(world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::INVISIBLE));
+    let expected_ac = world.chars.get(world.player).get_ac();
+    let expected_hitroll = world.chars.get(world.player).get_hitroll();
+    let expected_save = world
+        .chars
+        .get(world.player)
+        .get_save(crate::spells::SAVING_SPELL);
+    save_char(
+        &mut world.game.descriptors,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+    );
+    let mut record = CharFileU::default();
+    assert_eq!(world.db.load_char("alice", &mut record), Some(0));
+    let mut restored = CharData::default();
+    store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
+    assert_eq!(restored.affected.len(), 3);
+    assert!(restored.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(restored.get_ac(), expected_ac);
+    assert_eq!(restored.get_hitroll(), expected_hitroll);
+    assert_eq!(
+        restored.get_save(crate::spells::SAVING_SPELL),
+        expected_save
+    );
+}
+
+#[test]
+fn expiring_one_of_multiple_spell_effects_preserves_remaining_flags() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    let base_ac = world.chars.get(world.player).get_ac();
+    let base_hitroll = world.chars.get(world.player).get_hitroll();
+    let effects = [
+        AffectedType {
+            _type: crate::spells::SPELL_BLINDNESS as i16,
+            duration: 0,
+            modifier: -4,
+            location: ApplyType::Hitroll,
+            bitvector: AffectFlags::BLIND,
+        },
+        AffectedType {
+            _type: crate::spells::SPELL_BLINDNESS as i16,
+            duration: 1,
+            modifier: 40,
+            location: ApplyType::Ac,
+            bitvector: AffectFlags::BLIND,
+        },
+        AffectedType {
+            _type: crate::spells::SPELL_DETECT_INVIS as i16,
+            duration: -1,
+            modifier: 0,
+            location: ApplyType::None,
+            bitvector: AffectFlags::DETECT_INVIS,
+        },
+    ];
+    for effect in effects {
+        crate::handler::affect_to_char(&world.objs, world.chars.get_mut(world.player), effect);
+    }
+    let player = world.chars.get(world.player);
+    assert!(player.aff_flagged(AffectFlags::BLIND));
+    assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(player.get_ac(), base_ac + 40);
+    assert_eq!(player.get_hitroll(), base_hitroll - 4);
+
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let player = world.chars.get(world.player);
+    assert_eq!(player.affected.len(), 2);
+    assert!(player.aff_flagged(AffectFlags::BLIND));
+    assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(player.get_ac(), base_ac + 40);
+    assert_eq!(player.get_hitroll(), base_hitroll);
+
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let player = world.chars.get(world.player);
+    assert_eq!(player.affected.len(), 1);
+    assert!(!player.aff_flagged(AffectFlags::BLIND));
+    assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(player.get_ac(), base_ac);
+    assert_eq!(player.get_hitroll(), base_hitroll);
+    let duration = player.affected[0].duration;
+    assert_eq!(duration, -1);
+}
+
+#[test]
+fn recasting_bless_extends_both_effects_without_stacking_bonuses() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    let base_hitroll = world.chars.get(world.player).get_hitroll();
+    let base_save = world
+        .chars
+        .get(world.player)
+        .get_save(crate::spells::SAVING_SPELL);
+    for spell in [
+        crate::spells::SPELL_INVISIBLE,
+        crate::spells::SPELL_BLESS,
+        crate::spells::SPELL_BLESS,
+    ] {
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+    }
+    let player = world.chars.get(world.player);
+    assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(player.get_hitroll(), base_hitroll + 2);
+    assert_eq!(player.get_save(crate::spells::SAVING_SPELL), base_save - 1);
+    let bless_effects: Vec<_> = player
+        .affected
+        .iter()
+        .filter(|effect| effect._type == crate::spells::SPELL_BLESS as i16)
+        .copied()
+        .collect();
+    assert_eq!(bless_effects.len(), 2);
+    for effect in bless_effects {
+        let duration = effect.duration;
+        assert_eq!(duration, 12);
+    }
+    for effect in &mut world.chars.get_mut(world.player).affected {
+        if effect._type == crate::spells::SPELL_BLESS as i16 {
+            effect.duration = 0;
+        }
+    }
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let player = world.chars.get(world.player);
+    assert_eq!(player.get_hitroll(), base_hitroll);
+    assert_eq!(player.get_save(crate::spells::SAVING_SPELL), base_save);
+    assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(player.affected.len(), 1);
+}
+
+#[test]
+fn cure_blindness_and_heal_remove_all_blindness_effects_only() {
+    for spell in [crate::spells::SPELL_CURE_BLIND, crate::spells::SPELL_HEAL] {
+        let mut world = TestWorld::new();
+        let base_ac = world.chars.get(world.player).get_ac();
+        let base_hitroll = world.chars.get(world.player).get_hitroll();
+        for effect in [
+            AffectedType {
+                _type: crate::spells::SPELL_BLINDNESS as i16,
+                duration: 2,
+                modifier: -4,
+                location: ApplyType::Hitroll,
+                bitvector: AffectFlags::BLIND,
+            },
+            AffectedType {
+                _type: crate::spells::SPELL_BLINDNESS as i16,
+                duration: 2,
+                modifier: 40,
+                location: ApplyType::Ac,
+                bitvector: AffectFlags::BLIND,
+            },
+            AffectedType {
+                _type: crate::spells::SPELL_DETECT_INVIS as i16,
+                duration: 12,
+                modifier: 0,
+                location: ApplyType::None,
+                bitvector: AffectFlags::DETECT_INVIS,
+            },
+        ] {
+            crate::handler::affect_to_char(&world.objs, world.chars.get_mut(world.player), effect);
+        }
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::magic::mag_unaffects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+        let player = world.chars.get(world.player);
+        assert!(!player.aff_flagged(AffectFlags::BLIND), "spell={spell}");
+        assert!(
+            player.aff_flagged(AffectFlags::DETECT_INVIS),
+            "spell={spell}"
+        );
+        assert_eq!(player.get_ac(), base_ac, "spell={spell}");
+        assert_eq!(player.get_hitroll(), base_hitroll, "spell={spell}");
+        assert_eq!(player.affected.len(), 1, "spell={spell}");
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(
+            output.contains("Your vision returns!"),
+            "spell={spell}: {output:?}"
+        );
+
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::magic::mag_unaffects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        if spell == crate::spells::SPELL_CURE_BLIND {
+            assert!(
+                output.contains(crate::config::NOEFFECT.trim()),
+                "{output:?}"
+            );
+        } else {
+            assert!(output.is_empty(), "{output:?}");
+        }
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+    }
+}
+
+#[test]
+fn spell_wear_off_message_waits_for_a_following_permanent_effect() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    world.db.spell_info[crate::spells::SPELL_BLINDNESS as usize].wear_off_msg =
+        Some("Your sight returns.");
+    for (duration, location, modifier) in [(0, ApplyType::Hitroll, -4), (-1, ApplyType::Ac, 40)] {
+        crate::handler::affect_to_char(
+            &world.objs,
+            world.chars.get_mut(world.player),
+            AffectedType {
+                _type: crate::spells::SPELL_BLINDNESS as i16,
+                duration,
+                modifier,
+                location,
+                bitvector: AffectFlags::BLIND,
+            },
+        );
+    }
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .output
+        .clear();
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(!output.contains("Your sight returns."), "{output:?}");
+    assert!(world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::BLIND));
+    world.chars.get_mut(world.player).affected[0].duration = 0;
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert_eq!(
+        output.matches("Your sight returns.").count(),
+        1,
+        "{output:?}"
+    );
+    assert!(!world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::BLIND));
+}
+
+#[test]
+fn spell_wear_off_messages_follow_multi_effect_expiration() {
+    for (second_duration, first_messages, second_messages) in [(0, 1, 0), (1, 1, 1)] {
+        let mut world = TestWorld::new();
+        world.db.character_list.push(world.player);
+        world.db.spell_info[crate::spells::SPELL_BLINDNESS as usize].wear_off_msg =
+            Some("Your sight returns.");
+        for (duration, location) in [(0, ApplyType::Hitroll), (second_duration, ApplyType::Ac)] {
+            crate::handler::affect_to_char(
+                &world.objs,
+                world.chars.get_mut(world.player),
+                AffectedType {
+                    _type: crate::spells::SPELL_BLINDNESS as i16,
+                    duration,
+                    modifier: 0,
+                    location,
+                    bitvector: AffectFlags::BLIND,
+                },
+            );
+        }
+        for expected in [first_messages, second_messages] {
+            world
+                .game
+                .descriptors
+                .get_mut(world.descriptor)
+                .output
+                .clear();
+            crate::magic::affect_update(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+            );
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert_eq!(
+                output.matches("Your sight returns.").count(),
+                expected,
+                "duration={second_duration}: {output:?}"
+            );
+        }
+        assert!(!world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::BLIND));
+    }
+}
+
+#[test]
+fn strength_recasts_accumulate_magnitude_and_duration_until_expiration() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    {
+        let player = world.chars.get_mut(world.player);
+        player.real_abils.str = 14;
+        player.set_str(14);
+    }
+    for (spell, level) in [
+        (crate::spells::SPELL_INVISIBLE, 10),
+        (crate::spells::SPELL_STRENGTH, 10),
+        (crate::spells::SPELL_STRENGTH, 20),
+    ] {
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            level,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+    }
+    let player = world.chars.get(world.player);
+    assert_eq!(player.get_str(), 17);
+    assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+    let effects: Vec<_> = player
+        .affected
+        .iter()
+        .filter(|effect| effect._type == crate::spells::SPELL_STRENGTH as i16)
+        .copied()
+        .collect();
+    assert_eq!(effects.len(), 1);
+    let duration = effects[0].duration;
+    let modifier = effects[0].modifier;
+    assert_eq!(duration, 18);
+    assert_eq!(modifier, 3);
+    for effect in &mut world.chars.get_mut(world.player).affected {
+        if effect._type == crate::spells::SPELL_STRENGTH as i16 {
+            effect.duration = 0;
+        }
+    }
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let player = world.chars.get(world.player);
+    assert_eq!(player.get_str(), 14);
+    assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(player.affected.len(), 1);
+}
+
+#[test]
+fn strength_checks_spell_level_boundary_and_exceptional_strength() {
+    for (level, exceptional, bonus) in [(18, 0, 1), (19, 0, 2), (19, 100, 0)] {
+        let mut world = TestWorld::new();
+        let player = world.chars.get_mut(world.player);
+        player.set_level(10);
+        player.real_abils.str = 14;
+        player.set_str(14);
+        player.set_add(exceptional);
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            level,
+            world.player,
+            world.player,
+            crate::spells::SPELL_STRENGTH,
+            0,
+        );
+        let player = world.chars.get(world.player);
+        assert_eq!(
+            player.get_str(),
+            14 + bonus,
+            "level={level}, exceptional={exceptional}"
+        );
+        assert_eq!(player.affected.len(), usize::from(bonus != 0));
+        if bonus != 0 {
+            let effect = player.affected[0];
+            let duration = effect.duration;
+            assert_eq!(duration, 9);
+            assert_eq!(effect.modifier, bonus);
+        }
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(output.contains("You feel stronger!"), bonus != 0);
+    }
+}
+
+#[test]
+fn sanctuary_preserves_inherent_npc_flags_and_extends_cast_effects() {
+    for inherent in [true, false] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        if inherent {
+            world
+                .chars
+                .get_mut(guard)
+                .set_aff_flags_bits(AffectFlags::SANCTUARY);
+        }
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        for _ in 0..2 {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                crate::spells::SPELL_SANCTUARY,
+                0,
+            );
+        }
+        let npc = world.chars.get(guard);
+        assert!(
+            npc.aff_flagged(AffectFlags::SANCTUARY),
+            "inherent={inherent}"
+        );
+        if inherent {
+            assert!(npc.affected.is_empty());
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert_eq!(
+                output.matches(crate::config::NOEFFECT.trim()).count(),
+                2,
+                "{output:?}"
+            );
+            crate::magic::affect_update(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+            );
+            assert!(world.chars.get(guard).aff_flagged(AffectFlags::SANCTUARY));
+        } else {
+            assert_eq!(npc.affected.len(), 1);
+            let duration = npc.affected[0].duration;
+            assert_eq!(duration, 8);
+            world.chars.get_mut(guard).affected[0].duration = 0;
+            crate::magic::affect_update(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+            );
+            assert!(!world.chars.get(guard).aff_flagged(AffectFlags::SANCTUARY));
+            assert!(world.chars.get(guard).affected.is_empty());
+        }
+    }
+}
+
+#[test]
+fn removing_curse_only_restores_a_cursed_weapons_damage() {
+    let mut world = TestWorld::new();
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+    world.objs.get_mut(world.key).set_obj_val(2, 5);
+    for (spell, expected_damage, cursed, changed) in [
+        (crate::spells::SPELL_REMOVE_CURSE, 5, false, false),
+        (crate::spells::SPELL_CURSE, 4, true, true),
+        (crate::spells::SPELL_CURSE, 4, true, false),
+        (crate::spells::SPELL_REMOVE_CURSE, 5, false, true),
+        (crate::spells::SPELL_REMOVE_CURSE, 5, false, false),
+    ] {
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::magic::mag_alter_objs(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.key,
+            spell,
+            0,
+        );
+        let obj = world.objs.get(world.key);
+        assert_eq!(obj.get_obj_val(2), expected_damage, "spell={spell}");
+        assert_eq!(obj.obj_flagged(ExtraFlags::NODROP), cursed, "spell={spell}");
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(
+            output.contains(crate::config::NOEFFECT.trim()),
+            !changed,
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn removing_curse_from_nonweapon_reports_success_once() {
+    let mut world = TestWorld::new();
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Armor);
+    world
+        .objs
+        .get_mut(world.key)
+        .set_obj_extra_bit(ExtraFlags::NODROP);
+    world.objs.get_mut(world.key).set_obj_val(2, 5);
+    for changed in [true, false] {
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::magic::mag_alter_objs(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.key,
+            crate::spells::SPELL_REMOVE_CURSE,
+            0,
+        );
+        assert!(!world.objs.get(world.key).obj_flagged(ExtraFlags::NODROP));
+        assert_eq!(world.objs.get(world.key).get_obj_val(2), 5);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        if changed {
+            assert!(output.contains("briefly glows blue"), "{output:?}");
+        } else {
+            assert!(
+                output.contains(crate::config::NOEFFECT.trim()),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn remove_poison_only_changes_poisoned_food_and_drinks() {
+    for item_type in [
+        ItemType::Drinkcon,
+        ItemType::Fountain,
+        ItemType::Food,
+        ItemType::Weapon,
+    ] {
+        for poisoned in [false, true] {
+            let mut world = TestWorld::new();
+            world.objs.get_mut(world.key).set_obj_type(item_type);
+            world
+                .objs
+                .get_mut(world.key)
+                .set_obj_val(3, i32::from(poisoned));
+            world
+                .game
+                .descriptors
+                .get_mut(world.descriptor)
+                .output
+                .clear();
+            crate::magic::mag_alter_objs(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.key,
+                crate::spells::SPELL_REMOVE_POISON,
+                0,
+            );
+            let changed = poisoned && item_type != ItemType::Weapon;
+            assert_eq!(
+                world.objs.get(world.key).get_obj_val(3),
+                if changed { 0 } else { i32::from(poisoned) }
+            );
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert_eq!(
+                output.contains("steams briefly"),
+                changed,
+                "type={item_type:?}, poisoned={poisoned}: {output:?}"
+            );
+            assert_eq!(
+                output.contains(crate::config::NOEFFECT.trim()),
+                !changed,
+                "type={item_type:?}, poisoned={poisoned}: {output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn object_bless_respects_weight_limit_and_only_announces_success() {
+    for (weight, already_blessed, succeeds) in [
+        (49, false, true),
+        (50, false, true),
+        (51, false, false),
+        (50, true, false),
+    ] {
+        let mut world = TestWorld::new();
+        let (_, witness) = add_player(&mut world, "Bob", 0);
+        let (_, distant) = add_player(&mut world, "Carol", 1);
+        world.objs.get_mut(world.key).set_obj_weight(weight);
+        if already_blessed {
+            world
+                .objs
+                .get_mut(world.key)
+                .set_obj_extra_bit(ExtraFlags::BLESS);
+        }
+        crate::magic::mag_alter_objs(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.key,
+            crate::spells::SPELL_BLESS,
+            0,
+        );
+        assert_eq!(
+            world.objs.get(world.key).obj_flagged(ExtraFlags::BLESS),
+            succeeds || already_blessed
+        );
+        let caster = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let observer = String::from_utf8_lossy(&world.game.descriptors.get(witness).output);
+        let remote = String::from_utf8_lossy(&world.game.descriptors.get(distant).output);
+        assert_eq!(
+            caster.contains("glows briefly"),
+            succeeds,
+            "weight={weight}, blessed={already_blessed}: {caster:?}"
+        );
+        assert_eq!(
+            caster.contains(crate::config::NOEFFECT.trim()),
+            !succeeds,
+            "{caster:?}"
+        );
+        assert_eq!(observer.contains("glows briefly"), succeeds, "{observer:?}");
+        assert!(remote.is_empty(), "{remote:?}");
+    }
+}
+
+#[test]
+fn object_invisibility_respects_existing_flags_and_visibility() {
+    for (flags, succeeds) in [
+        (ExtraFlags::empty(), true),
+        (ExtraFlags::NOINVIS, false),
+        (ExtraFlags::INVISIBLE, false),
+        (ExtraFlags::NOINVIS | ExtraFlags::INVISIBLE, false),
+    ] {
+        let mut world = TestWorld::new();
+        world
+            .objs
+            .get_mut(world.key)
+            .set_obj_extra_bit(flags | ExtraFlags::NODROP);
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::magic::mag_alter_objs(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.key,
+            crate::spells::SPELL_INVISIBLE,
+            0,
+        );
+        let obj = world.objs.get(world.key);
+        let invisible = succeeds || flags.contains(ExtraFlags::INVISIBLE);
+        assert_eq!(
+            obj.obj_flagged(ExtraFlags::INVISIBLE),
+            invisible,
+            "flags={flags:?}"
+        );
+        assert!(obj.obj_flagged(ExtraFlags::NODROP));
+        assert_eq!(
+            obj.obj_flagged(ExtraFlags::NOINVIS),
+            flags.contains(ExtraFlags::NOINVIS)
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(
+            output.contains("vanishes"),
+            succeeds,
+            "flags={flags:?}: {output:?}"
+        );
+        assert_eq!(
+            output.contains(crate::config::NOEFFECT.trim()),
+            !succeeds,
+            "{output:?}"
+        );
+        let visible = crate::util::can_see_obj(
+            &world.game.descriptors,
+            &world.chars,
+            &world.db,
+            world.chars.get(world.player),
+            obj,
+        );
+        assert_eq!(visible, !invisible, "flags={flags:?}");
+        world
+            .chars
+            .get_mut(world.player)
+            .set_aff_flags_bits(AffectFlags::DETECT_INVIS);
+        assert!(crate::util::can_see_obj(
+            &world.game.descriptors,
+            &world.chars,
+            &world.db,
+            world.chars.get(world.player),
+            world.objs.get(world.key),
+        ));
+    }
+}
+
+#[test]
+fn create_food_handles_missing_prototype_and_creates_distinct_inventory_items() {
+    let mut world = TestWorld::new();
+    let (_, witness) = add_player(&mut world, "Bob", 0);
+    let (_, distant) = add_player(&mut world, "Carol", 1);
+    crate::magic::mag_creations(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_CREATE_FOOD,
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(output.contains("I seem to have goofed."), "{output:?}");
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert!(world.game.descriptors.get(witness).output.is_empty());
+
+    let mut food = ObjData {
+        item_number: 0,
+        in_room: NOWHERE,
+        name: Rc::from("magic bread"),
+        short_description: Rc::from("a loaf of magic bread"),
+        ..ObjData::default()
+    };
+    food.set_obj_type(ItemType::Food);
+    food.set_obj_wear(WearFlags::TAKE);
+    food.set_obj_weight(1);
+    world.db.obj_proto.push(food);
+    world.db.obj_index.push(IndexData {
+        vnum: 10,
+        number: 0,
+        func: None,
+    });
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .output
+        .clear();
+    for _ in 0..2 {
+        crate::magic::mag_creations(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            crate::spells::SPELL_CREATE_FOOD,
+        );
+    }
+    let inventory = &world.chars.get(world.player).carrying;
+    assert_eq!(inventory.len(), 2);
+    assert_ne!(inventory[0], inventory[1]);
+    assert!(inventory
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(world.player)
+            && world.objs.get(id).get_obj_type() == ItemType::Food
+            && world.db.get_obj_vnum(world.objs.get(id)) == 10));
+    assert_eq!(world.db.obj_index[0].number, 2);
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    let observed = String::from_utf8_lossy(&world.game.descriptors.get(witness).output);
+    assert_eq!(
+        output.matches("You create a loaf of magic bread.").count(),
+        2,
+        "{output:?}"
+    );
+    assert_eq!(
+        observed.matches("creates a loaf of magic bread.").count(),
+        2,
+        "{observed:?}"
+    );
+    assert!(world.game.descriptors.get(distant).output.is_empty());
+}
+
+#[test]
+fn create_water_fills_container_without_losing_its_keywords() {
+    let mut world = TestWorld::new();
+    let obj = world.objs.get_mut(world.key);
+    obj.name = Rc::from("brass leather flask water");
+    obj.set_obj_type(ItemType::Drinkcon);
+    obj.set_obj_weight(3);
+    obj.set_obj_val(0, 10);
+    obj.set_obj_val(1, 2);
+    obj.set_obj_val(2, Liquid::Water as i32);
+    crate::spells::spell_create_water(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        None,
+        Some(world.key),
+    );
+    let obj = world.objs.get(world.key);
+    assert_eq!(obj.get_obj_val(1), 10);
+    assert_eq!(obj.get_obj_val(2), Liquid::Water as i32);
+    assert_eq!(obj.get_obj_weight(), 11);
+    assert_eq!(obj.name.as_ref(), "brass leather flask water");
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(output.contains("is filled"), "{output:?}");
+}
+
+#[test]
+fn create_water_respects_existing_liquids_and_container_capacity() {
+    for (
+        item_type,
+        amount,
+        liquid,
+        name,
+        expected_amount,
+        expected_liquid,
+        expected_weight,
+        expected_name,
+        filled,
+    ) in [
+        (
+            ItemType::Drinkcon,
+            2,
+            1,
+            "brass leather flask beer",
+            2,
+            Liquid::Slime as i32,
+            3,
+            "brass leather flask juice",
+            false,
+        ),
+        (
+            ItemType::Drinkcon,
+            0,
+            1,
+            "brass leather flask beer",
+            10,
+            Liquid::Water as i32,
+            13,
+            "brass leather flask water",
+            true,
+        ),
+        (
+            ItemType::Drinkcon,
+            10,
+            Liquid::Water as i32,
+            "brass leather flask water",
+            10,
+            Liquid::Water as i32,
+            3,
+            "brass leather flask water",
+            false,
+        ),
+        (
+            ItemType::Fountain,
+            2,
+            1,
+            "brass leather flask beer",
+            2,
+            1,
+            3,
+            "brass leather flask beer",
+            false,
+        ),
+    ] {
+        let mut world = TestWorld::new();
+        let obj = world.objs.get_mut(world.key);
+        obj.name = Rc::from(name);
+        obj.set_obj_type(item_type);
+        obj.set_obj_weight(3);
+        obj.set_obj_val(0, 10);
+        obj.set_obj_val(1, amount);
+        obj.set_obj_val(2, liquid);
+        crate::spells::spell_create_water(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        let obj = world.objs.get(world.key);
+        assert_eq!(
+            obj.get_obj_val(1),
+            expected_amount,
+            "type={item_type:?}, amount={amount}"
+        );
+        assert_eq!(obj.get_obj_val(2), expected_liquid);
+        assert_eq!(obj.get_obj_weight(), expected_weight);
+        assert_eq!(obj.name.as_ref(), expected_name);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(output.contains("is filled"), filled, "{output:?}");
+    }
+}
+
+#[test]
+fn create_water_updates_carried_and_nested_container_weights_once() {
+    for nested in [false, true] {
+        let mut world = TestWorld::new();
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        let flask = world.objs.get_mut(world.key);
+        flask.set_in_room(NOWHERE);
+        flask.name = Rc::from("brass flask water");
+        flask.set_obj_type(ItemType::Drinkcon);
+        flask.set_obj_weight(3);
+        flask.set_obj_val(0, 10);
+        flask.set_obj_val(1, 2);
+        flask.set_obj_val(2, Liquid::Water as i32);
+        let mut containers = Vec::new();
+        if nested {
+            for weight in [5, 2] {
+                let mut container = ObjData::default();
+                container.set_in_room(NOWHERE);
+                container.set_obj_type(ItemType::Container);
+                container.set_obj_weight(weight);
+                containers.push(world.objs.push(container));
+            }
+            crate::handler::obj_to_char(
+                world.objs.get_mut(containers[0]),
+                world.chars.get_mut(world.player),
+            );
+            crate::handler::obj_to_obj(
+                &mut world.chars,
+                &mut world.objs,
+                containers[1],
+                containers[0],
+            );
+            crate::handler::obj_to_obj(&mut world.chars, &mut world.objs, world.key, containers[1]);
+        } else {
+            crate::handler::obj_to_char(
+                world.objs.get_mut(world.key),
+                world.chars.get_mut(world.player),
+            );
+        }
+        let initial_weight = world.chars.get(world.player).is_carrying_w();
+        for _ in 0..2 {
+            crate::spells::spell_create_water(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                Some(world.player),
+                None,
+                Some(world.key),
+            );
+        }
+        assert_eq!(world.objs.get(world.key).get_obj_val(1), 10);
+        assert_eq!(world.objs.get(world.key).get_obj_weight(), 11);
+        assert_eq!(
+            world.chars.get(world.player).is_carrying_w(),
+            initial_weight + 8
+        );
+        if nested {
+            assert_eq!(world.objs.get(world.key).in_obj, Some(containers[1]));
+            assert_eq!(world.objs.get(containers[1]).get_obj_weight(), 13);
+            assert_eq!(world.objs.get(containers[0]).get_obj_weight(), 18);
+            assert_eq!(world.objs.get(containers[0]).carried_by, Some(world.player));
+        } else {
+            assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+        }
+    }
+}
+
+#[test]
+fn recall_moves_players_to_the_mortal_start_room_but_ignores_npcs() {
+    let mut world = TestWorld::new();
+    world.db.r_mortal_start_room = 1;
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    let (_, origin_witness) = add_player(&mut world, "Bob", 0);
+    let (_, destination_witness) = add_player(&mut world, "Carol", 1);
+    crate::spells::spell_recall(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(world.player),
+        None,
+    );
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+    assert!(!world.db.world[0].peoples.contains(&world.player));
+    assert!(world.db.world[1].peoples.contains(&world.player));
+    let player_output =
+        String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    let origin_output = String::from_utf8_lossy(&world.game.descriptors.get(origin_witness).output);
+    let destination_output =
+        String::from_utf8_lossy(&world.game.descriptors.get(destination_witness).output);
+    assert!(player_output.contains("North room"), "{player_output:?}");
+    assert!(
+        origin_output.contains("Alice disappears."),
+        "{origin_output:?}"
+    );
+    assert!(
+        destination_output.contains("Alice appears in the middle of the room."),
+        "{destination_output:?}"
+    );
+    world
+        .game
+        .descriptors
+        .get_mut(origin_witness)
+        .output
+        .clear();
+    world
+        .game
+        .descriptors
+        .get_mut(destination_witness)
+        .output
+        .clear();
+    crate::spells::spell_recall(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(guard),
+        None,
+    );
+    assert_eq!(world.chars.get(guard).in_room(), 0);
+    assert!(world.db.world[0].peoples.contains(&guard));
+    assert!(world.game.descriptors.get(origin_witness).output.is_empty());
+    assert!(world
+        .game
+        .descriptors
+        .get(destination_witness)
+        .output
+        .is_empty());
+}
+
+#[test]
+fn teleport_selects_valid_room_indices_and_rejects_restricted_rooms() {
+    let mut world = TestWorld::new();
+    world.db.world.push(room(102, "Third room"));
+    world.db.world.push(room(103, "Destination"));
+    world.db.world[0].room_flags.insert(RoomFlags::PRIVATE);
+    world.db.world[1].room_flags.insert(RoomFlags::DEATH);
+    world.db.world[2].room_flags.insert(RoomFlags::GODROOM);
+    let mut choices = [0, 1, 2, 3].into_iter();
+    let selected = crate::spells::teleport_destination(&world.db, |low, high| {
+        assert_eq!((low, high), (0, 3));
+        choices.next().expect("one choice per candidate")
+    });
+    assert_eq!(selected, Some(3));
+    assert!(choices.next().is_none());
+    crate::spells::spell_teleport(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(world.player),
+        None,
+    );
+    assert_eq!(world.chars.get(world.player).in_room(), 3);
+    assert!(!world.db.world[0].peoples.contains(&world.player));
+    assert!(world.db.world[3].peoples.contains(&world.player));
+    world.db.world[3].room_flags.insert(RoomFlags::PRIVATE);
+    assert_eq!(
+        crate::spells::teleport_destination(&world.db, |_, _| panic!("no valid room")),
+        None
+    );
+    crate::spells::spell_teleport(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(world.player),
+        None,
+    );
+    assert_eq!(world.chars.get(world.player).in_room(), 3);
+    world.db.world.clear();
+    assert_eq!(
+        crate::spells::teleport_destination(&world.db, |_, _| panic!("empty world")),
+        None
+    );
+}
+
+#[test]
+fn teleport_announces_player_movement_and_ignores_npc_targets() {
+    let mut world = TestWorld::new();
+    world.db.world[0].room_flags.insert(RoomFlags::PRIVATE);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    let (_, origin_witness) = add_player(&mut world, "Bob", 0);
+    let (_, destination_witness) = add_player(&mut world, "Carol", 1);
+    crate::spells::spell_teleport(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(guard),
+        None,
+    );
+    assert_eq!(world.chars.get(guard).in_room(), 0);
+    assert!(world.game.descriptors.get(origin_witness).output.is_empty());
+    assert!(world
+        .game
+        .descriptors
+        .get(destination_witness)
+        .output
+        .is_empty());
+
+    crate::spells::spell_teleport(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(world.player),
+        None,
+    );
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+    assert!(!world.db.world[0].peoples.contains(&world.player));
+    assert!(world.db.world[1].peoples.contains(&world.player));
+    let origin = String::from_utf8_lossy(&world.game.descriptors.get(origin_witness).output);
+    let destination =
+        String::from_utf8_lossy(&world.game.descriptors.get(destination_witness).output);
+    let player = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(
+        origin.contains("Alice slowly fades out of existence and is gone."),
+        "{origin:?}"
+    );
+    assert!(
+        destination.contains("Alice slowly fades into existence."),
+        "{destination:?}"
+    );
+    assert!(player.contains("North room"), "{player:?}");
+}
+
+#[test]
+fn summon_respects_player_protection_and_level_before_moving() {
+    for case in ["protected", "summonable", "killer", "too_high"] {
+        let mut world = TestWorld::new();
+        let (target, target_desc) = add_player(&mut world, "Bob", 1);
+        let (_, source_witness) = add_player(&mut world, "Carol", 1);
+        let (_, destination_witness) = add_player(&mut world, "Dave", 0);
+        match case {
+            "summonable" => world
+                .chars
+                .get_mut(target)
+                .set_prf_flags_bits(PrefFlags::SUMMONABLE),
+            "killer" => world.chars.get_mut(target).set_plr_flag_bit(PLR_KILLER),
+            "too_high" => {
+                world
+                    .chars
+                    .get_mut(target)
+                    .set_prf_flags_bits(PrefFlags::SUMMONABLE);
+                world.chars.get_mut(target).set_level(14);
+            }
+            _ => {}
+        }
+        crate::spells::spell_summon(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            Some(target),
+            None,
+        );
+        let succeeds = matches!(case, "summonable" | "killer");
+        assert_eq!(
+            world.chars.get(target).in_room(),
+            if succeeds { 0 } else { 1 },
+            "{case}"
+        );
+        assert_eq!(
+            world.db.world[0].peoples.contains(&target),
+            succeeds,
+            "{case}"
+        );
+        assert_eq!(
+            world.db.world[1].peoples.contains(&target),
+            !succeeds,
+            "{case}"
+        );
+        let caster = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let recipient = String::from_utf8_lossy(&world.game.descriptors.get(target_desc).output);
+        let source = String::from_utf8_lossy(&world.game.descriptors.get(source_witness).output);
+        let destination =
+            String::from_utf8_lossy(&world.game.descriptors.get(destination_witness).output);
+        if succeeds {
+            assert!(
+                recipient.contains("Alice has summoned you!"),
+                "{case}: {recipient:?}"
+            );
+            assert!(recipient.contains("Start room"), "{case}: {recipient:?}");
+            assert!(
+                source.contains("Bob disappears suddenly."),
+                "{case}: {source:?}"
+            );
+            assert!(
+                destination.contains("Bob arrives suddenly."),
+                "{case}: {destination:?}"
+            );
+        } else if case == "protected" {
+            assert!(caster.contains("summon protection"), "{caster:?}");
+            assert!(recipient.contains("summon protection"), "{recipient:?}");
+            assert!(source.is_empty() && destination.is_empty());
+        } else {
+            assert!(caster.contains("You failed."), "{caster:?}");
+            assert!(recipient.is_empty() && source.is_empty() && destination.is_empty());
+        }
+    }
+}
+
+#[test]
+fn summon_rejects_aggressive_unsummonable_and_overlevel_npcs() {
+    for (flags, level, expected_message) in [
+        (MOB_AGGRESSIVE, 10, "aggressive and might harm you"),
+        (crate::structs::MOB_NOSUMMON, 10, "You failed."),
+        (
+            MOB_AGGRESSIVE | crate::structs::MOB_NOSUMMON,
+            14,
+            "You failed.",
+        ),
+    ] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, flags);
+        world.chars.get_mut(guard).set_level(level);
+        world
+            .db
+            .char_from_room(&world.objs, world.chars.get_mut(guard));
+        world
+            .db
+            .char_to_room(&mut world.chars, &world.objs, guard, 1);
+        let (_, source_witness) = add_player(&mut world, "Bob", 1);
+        let (_, destination_witness) = add_player(&mut world, "Carol", 0);
+        crate::spells::spell_summon(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            Some(guard),
+            None,
+        );
+        assert_eq!(world.chars.get(guard).in_room(), 1);
+        assert!(world.db.world[1].peoples.contains(&guard));
+        assert!(!world.db.world[0].peoples.contains(&guard));
+        let caster = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(
+            caster.contains(expected_message),
+            "flags={flags}, level={level}: {caster:?}"
+        );
+        assert!(world.game.descriptors.get(source_witness).output.is_empty());
+        assert!(world
+            .game
+            .descriptors
+            .get(destination_witness)
+            .output
+            .is_empty());
+        assert!(world.db.combat_list.is_empty());
+    }
+}
+
+#[test]
+fn summon_npc_saving_throw_controls_movement() {
+    for (roll, saved) in [(0, false), (99, true)] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.chars.get_mut(guard).set_level(10);
+        world
+            .chars
+            .get_mut(guard)
+            .set_save(crate::spells::SAVING_SPELL as usize, 0);
+        world
+            .db
+            .char_from_room(&world.objs, world.chars.get_mut(guard));
+        world
+            .db
+            .char_to_room(&mut world.chars, &world.objs, guard, 1);
+        let (_, source) = add_player(&mut world, "Bob", 1);
+        let (_, destination) = add_player(&mut world, "Carol", 0);
+        crate::magic::with_saving_roll(roll, || {
+            crate::spells::spell_summon(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                10,
+                Some(world.player),
+                Some(guard),
+                None,
+            );
+        });
+        assert_eq!(world.chars.get(guard).in_room(), if saved { 1 } else { 0 });
+        assert_eq!(world.db.world[0].peoples.contains(&guard), !saved);
+        assert_eq!(world.db.world[1].peoples.contains(&guard), saved);
+        let caster = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let source_output = String::from_utf8_lossy(&world.game.descriptors.get(source).output);
+        let destination_output =
+            String::from_utf8_lossy(&world.game.descriptors.get(destination).output);
+        assert_eq!(caster.contains("You failed."), saved);
+        assert_eq!(source_output.contains("disappears suddenly"), !saved);
+        assert_eq!(destination_output.contains("arrives suddenly"), !saved);
+    }
+}
+
+#[test]
+fn locate_object_uses_first_keyword_and_respects_level_limit() {
+    let mut world = TestWorld::new();
+    world.db.object_list.push(world.key);
+    for (name, description) in [
+        ("brass helmet", "a brass helmet"),
+        ("brass coin", "éclat coin"),
+    ] {
+        let mut obj = ObjData {
+            name: Rc::from(name),
+            short_description: Rc::from(description),
+            ..ObjData::default()
+        };
+        obj.set_in_room(NOWHERE);
+        let id = world.objs.push(obj);
+        world.db.obj_to_room(world.objs.get_mut(id), 1);
+        world.db.object_list.push(id);
+    }
+    for (level, expected) in [(0, 0), (1, 0), (2, 1), (6, 3)] {
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::spells::spell_locate_object(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            level,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(
+            output.matches(" is in ").count(),
+            expected,
+            "level={level}: {output:?}"
+        );
+        if expected == 0 {
+            assert!(output.contains("You sense nothing."), "{output:?}");
+        } else {
+            assert!(
+                output.contains("A brass key is in Start room."),
+                "{output:?}"
+            );
+        }
+        if expected == 3 {
+            assert!(
+                output.contains("A brass helmet is in North room."),
+                "{output:?}"
+            );
+            assert!(
+                output.contains("Éclat coin is in North room."),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn locate_object_reports_rooms_carriers_containers_and_equipment() {
+    let mut world = TestWorld::new();
+    let (bob, _) = add_player(&mut world, "Bob", 0);
+    world.db.object_list.push(world.key);
+    let mut items = Vec::new();
+    for (name, description) in [
+        ("brass token", "a brass token"),
+        ("brass coin", "a brass coin"),
+        ("brass blade", "a brass blade"),
+        ("brass relic", "a brass relic"),
+    ] {
+        let mut obj = ObjData {
+            name: Rc::from(name),
+            short_description: Rc::from(description),
+            ..ObjData::default()
+        };
+        obj.set_in_room(NOWHERE);
+        let id = world.objs.push(obj);
+        world.db.object_list.push(id);
+        items.push(id);
+    }
+    crate::handler::obj_to_char(world.objs.get_mut(items[0]), world.chars.get_mut(bob));
+    let mut bag = ObjData {
+        short_description: Rc::from("a leather bag"),
+        ..ObjData::default()
+    };
+    bag.set_in_room(NOWHERE);
+    bag.set_obj_type(ItemType::Container);
+    let bag = world.objs.push(bag);
+    world.db.obj_to_room(world.objs.get_mut(bag), 1);
+    crate::handler::obj_to_obj(&mut world.chars, &mut world.objs, items[1], bag);
+    world.objs.get_mut(items[2]).set_obj_type(ItemType::Weapon);
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        bob,
+        items[2],
+        WEAR_WIELD,
+    );
+    assert_eq!(world.chars.get(bob).get_eq(WEAR_WIELD), Some(items[2]));
+    world
+        .game
+        .descriptors
+        .get_mut(world.descriptor)
+        .output
+        .clear();
+    crate::spells::spell_locate_object(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        None,
+        Some(world.key),
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    for expected in [
+        "A brass key is in Start room.",
+        "A brass token is being carried by Bob.",
+        "A brass coin is in a leather bag.",
+        "A brass blade is being worn by Bob.",
+        "A brass relic's location is uncertain.",
+    ] {
+        assert!(
+            output.contains(expected),
+            "missing {expected:?} in {output:?}"
+        );
+    }
+}
+
+#[test]
+fn charm_rejects_protected_targets_and_charmed_casters() {
+    for (case, expected) in [
+        ("self", "You like yourself even better!"),
+        ("protected_player", "SUMMON protection is on"),
+        ("summonable_player", "shouldn't be doing it anyway"),
+        ("sanctuary", "protected by sanctuary"),
+        ("nocharm", "Your victim resists!"),
+        ("charmed_caster", "can't have any followers"),
+        ("charmed_target", "You fail."),
+        ("high_level", "You fail."),
+    ] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        let (bob, _) = add_player(&mut world, "Bob", 0);
+        let target = match case {
+            "self" => world.player,
+            "protected_player" | "summonable_player" => bob,
+            _ => guard,
+        };
+        match case {
+            "summonable_player" => world
+                .chars
+                .get_mut(bob)
+                .set_prf_flags_bits(PrefFlags::SUMMONABLE),
+            "sanctuary" => world
+                .chars
+                .get_mut(guard)
+                .set_aff_flags_bits(AffectFlags::SANCTUARY),
+            "nocharm" => world
+                .chars
+                .get_mut(guard)
+                .set_mob_flags_bit(crate::structs::MOB_NOCHARM),
+            "charmed_caster" => world
+                .chars
+                .get_mut(world.player)
+                .set_aff_flags_bits(AffectFlags::CHARM),
+            "charmed_target" => world
+                .chars
+                .get_mut(guard)
+                .set_aff_flags_bits(AffectFlags::CHARM),
+            "high_level" => world.chars.get_mut(guard).set_level(11),
+            _ => {}
+        }
+        crate::spells::spell_charm(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            Some(target),
+            None,
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(output.contains(expected), "{case}: {output:?}");
+        assert_eq!(world.chars.get(target).master, None, "{case}");
+        assert!(world.chars.get(target).affected.is_empty(), "{case}");
+        assert_eq!(
+            world.chars.get(target).aff_flagged(AffectFlags::CHARM),
+            case == "charmed_target" || case == "charmed_caster" && target == world.player,
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn charm_cannot_create_a_follower_cycle() {
+    for indirect in [false, true] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        let (intermediate, _) = add_player(&mut world, "Bob", 0);
+        if indirect {
+            crate::util::add_follower(
+                &mut world.game.descriptors,
+                &mut world.chars,
+                &mut world.db,
+                intermediate,
+                guard,
+            );
+        }
+        let leader = if indirect { intermediate } else { guard };
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            world.player,
+            leader,
+        );
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::spells::spell_charm(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            Some(guard),
+            None,
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(
+            output.contains("following in circles"),
+            "indirect={indirect}: {output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).master, Some(leader));
+        assert!(world
+            .chars
+            .get(leader)
+            .followers
+            .iter()
+            .any(|f| f.follower == world.player));
+        assert_eq!(world.chars.get(guard).master, None);
+        assert!(!world.chars.get(guard).aff_flagged(AffectFlags::CHARM));
+        assert!(world.chars.get(guard).affected.is_empty());
+        if indirect {
+            assert_eq!(world.chars.get(intermediate).master, Some(guard));
+            assert!(world
+                .chars
+                .get(guard)
+                .followers
+                .iter()
+                .any(|f| f.follower == intermediate));
+        }
+    }
+}
+
+#[test]
+fn charm_transfers_npc_follower_and_expires_without_removing_followership() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, crate::structs::MOB_SPEC);
+    let (old_master, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(world.player).set_cha(15);
+    world.chars.get_mut(guard).set_int(10);
+    world
+        .chars
+        .get_mut(guard)
+        .set_save(crate::spells::SAVING_PARA as usize, 100);
+    crate::util::add_follower(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        guard,
+        old_master,
+    );
+    crate::spells::spell_charm(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        Some(guard),
+        None,
+    );
+    let npc = world.chars.get(guard);
+    assert_eq!(npc.master, Some(world.player));
+    assert!(npc.aff_flagged(AffectFlags::CHARM));
+    assert!(!npc.mob_flagged(crate::structs::MOB_SPEC));
+    assert_eq!(npc.affected.len(), 1);
+    let duration = npc.affected[0].duration;
+    assert_eq!(duration, 72);
+    assert!(world
+        .chars
+        .get(world.player)
+        .followers
+        .iter()
+        .any(|f| f.follower == guard));
+    assert!(!world
+        .chars
+        .get(old_master)
+        .followers
+        .iter()
+        .any(|f| f.follower == guard));
+    world.chars.get_mut(guard).affected[0].duration = 0;
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let npc = world.chars.get(guard);
+    assert!(!npc.aff_flagged(AffectFlags::CHARM));
+    assert!(npc.affected.is_empty());
+    assert_eq!(npc.master, Some(world.player));
+    assert!(world
+        .chars
+        .get(world.player)
+        .followers
+        .iter()
+        .any(|f| f.follower == guard));
+}
+
+#[test]
+fn offensive_spell_damage_uses_caster_class_dice_ranges() {
+    for (spell, dice_count) in [
+        (crate::spells::SPELL_MAGIC_MISSILE, 1),
+        (crate::spells::SPELL_BURNING_HANDS, 3),
+        (crate::spells::SPELL_SHOCKING_GRASP, 5),
+        (crate::spells::SPELL_LIGHTNING_BOLT, 7),
+        (crate::spells::SPELL_COLOR_SPRAY, 9),
+        (crate::spells::SPELL_FIREBALL, 11),
+    ] {
+        for (class, sides) in [(Class::MagicUser, 8), (Class::Cleric, 6)] {
+            let mut world = TestWorld::new();
+            world.chars.get_mut(world.player).set_class(class);
+            let target = setup_mobile_for_activity(&mut world, 0);
+            let damage = crate::magic::with_saving_roll(0, || {
+                crate::magic::mag_damage(
+                    &mut world.game,
+                    &mut world.chars,
+                    &mut world.db,
+                    &mut world.texts,
+                    &mut world.objs,
+                    10,
+                    world.player,
+                    target,
+                    spell,
+                    crate::spells::SAVING_SPELL,
+                )
+            });
+            assert!(
+                (dice_count * 2..=dice_count * (sides + 1)).contains(&damage),
+                "spell={spell}, class={class:?}, damage={damage}"
+            );
+            assert_eq!(world.chars.get(target).get_hit(), 1000 - damage as i16);
+        }
+    }
+}
+
+#[test]
+fn dispel_alignment_spells_rebound_on_the_caster() {
+    for (spell, alignment) in [
+        (crate::spells::SPELL_DISPEL_EVIL, -1000),
+        (crate::spells::SPELL_DISPEL_GOOD, 1000),
+    ] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.chars.get_mut(world.player).set_alignment(alignment);
+        world
+            .chars
+            .get_mut(world.player)
+            .set_save(crate::spells::SAVING_SPELL as usize, 100);
+        world.chars.get_mut(world.player).set_hit(100);
+        let damage = crate::magic::mag_damage(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            10,
+            world.player,
+            guard,
+            spell,
+            crate::spells::SAVING_SPELL,
+        );
+        assert_eq!(damage, 99, "spell={spell}");
+        assert_eq!(world.chars.get(world.player).get_hit(), 1, "spell={spell}");
+        assert_eq!(world.chars.get(guard).get_hit(), 1_000, "spell={spell}");
+        assert_eq!(world.chars.get(world.player).fighting_id(), None);
+        assert_eq!(world.chars.get(guard).fighting_id(), None);
+    }
+}
+
+#[test]
+fn dispel_alignment_protects_matching_targets_at_alignment_boundaries() {
+    for (spell, protected_alignment, unprotected_alignment) in [
+        (crate::spells::SPELL_DISPEL_EVIL, 350, 349),
+        (crate::spells::SPELL_DISPEL_GOOD, -350, -349),
+    ] {
+        for (alignment, protected) in [(protected_alignment, true), (unprotected_alignment, false)]
+        {
+            let mut world = TestWorld::new();
+            let guard = setup_mobile_for_activity(&mut world, 0);
+            world.chars.get_mut(guard).set_alignment(alignment);
+            world
+                .chars
+                .get_mut(guard)
+                .set_save(crate::spells::SAVING_SPELL as usize, 100);
+            let damage = crate::magic::mag_damage(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                spell,
+                crate::spells::SAVING_SPELL,
+            );
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            if protected {
+                assert_eq!(damage, 0, "spell={spell}, alignment={alignment}");
+                assert_eq!(world.chars.get(guard).get_hit(), 1_000);
+                assert!(output.contains("The gods protect"), "{output:?}");
+                assert!(world.db.combat_list.is_empty());
+            } else {
+                assert!((12..=54).contains(&damage), "spell={spell}: {damage}");
+                assert_eq!(world.chars.get(guard).get_hit(), 1_000 - damage as i16);
+                assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+                assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+            }
+        }
+    }
+}
+
+#[test]
+fn energy_drain_halves_damage_only_when_the_target_saves() {
+    for (roll, save_modifier, expected_damage) in [(0, 0, 100), (99, 0, 50), (99, 100, 100)] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.chars.get_mut(guard).set_level(2);
+        world
+            .chars
+            .get_mut(guard)
+            .set_save(crate::spells::SAVING_SPELL as usize, save_modifier);
+        let damage = crate::magic::with_saving_roll(roll, || {
+            crate::magic::mag_damage(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                crate::spells::SPELL_ENERGY_DRAIN,
+                crate::spells::SAVING_SPELL,
+            )
+        });
+        assert_eq!(
+            damage, expected_damage,
+            "roll={roll}, modifier={save_modifier}"
+        );
+        assert_eq!(
+            world.chars.get(guard).get_hit(),
+            1_000 - expected_damage as i16
+        );
+        assert_eq!(world.chars.get(world.player).get_hit(), 100);
+        assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+        assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    }
+}
+
+#[test]
+fn blindness_respects_saving_throw_and_npc_immunity() {
+    for (case, expected_blind) in [("failed_save", true), ("saved", false), ("immune", false)] {
+        let mut world = TestWorld::new();
+        let flags = if case == "immune" { MOB_NOBLIND } else { 0 };
+        let guard = setup_mobile_for_activity(&mut world, flags);
+        let base_ac = world.chars.get(guard).get_ac();
+        let base_hitroll = world.chars.get(guard).get_hitroll();
+        let cast = |world: &mut TestWorld| {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                crate::spells::SPELL_BLINDNESS,
+                crate::spells::SAVING_SPELL,
+            );
+        };
+        if case == "immune" {
+            cast(&mut world);
+        } else {
+            crate::magic::with_saving_roll(if case == "saved" { 99 } else { 0 }, || {
+                cast(&mut world)
+            });
+        }
+        let npc = world.chars.get(guard);
+        assert_eq!(
+            npc.aff_flagged(AffectFlags::BLIND),
+            expected_blind,
+            "{case}"
+        );
+        assert_eq!(
+            npc.affected.len(),
+            if expected_blind { 2 } else { 0 },
+            "{case}"
+        );
+        assert_eq!(
+            npc.get_ac(),
+            base_ac + if expected_blind { 40 } else { 0 },
+            "{case}"
+        );
+        assert_eq!(
+            npc.get_hitroll(),
+            base_hitroll - if expected_blind { 4 } else { 0 },
+            "{case}"
+        );
+        if expected_blind {
+            for effect in &npc.affected {
+                let duration = effect.duration;
+                assert_eq!(duration, 2);
+            }
+            crate::magic::mag_unaffects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                crate::spells::SPELL_CURE_BLIND,
+                0,
+            );
+            let npc = world.chars.get(guard);
+            assert!(!npc.aff_flagged(AffectFlags::BLIND));
+            assert!(npc.affected.is_empty());
+            assert_eq!(npc.get_ac(), base_ac);
+            assert_eq!(npc.get_hitroll(), base_hitroll);
+        } else {
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert!(output.contains("You fail."), "{case}: {output:?}");
+        }
+    }
+}
+
+#[test]
+fn poison_is_resisted_or_cured_without_disturbing_other_effects() {
+    for (roll, poisoned) in [(0, true), (99, false)] {
+        let mut world = TestWorld::new();
+        world.chars.get_mut(world.player).real_abils.str = 14;
+        world.chars.get_mut(world.player).set_str(14);
+        world
+            .chars
+            .get_mut(world.player)
+            .set_save(crate::spells::SAVING_SPELL as usize, -100);
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            crate::spells::SPELL_DETECT_INVIS,
+            crate::spells::SAVING_SPELL,
+        );
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::magic::with_saving_roll(roll, || {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                crate::spells::SPELL_POISON,
+                crate::spells::SAVING_SPELL,
+            );
+        });
+        let player = world.chars.get(world.player);
+        assert_eq!(player.aff_flagged(AffectFlags::POISON), poisoned);
+        assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+        assert_eq!(player.get_str(), if poisoned { 12 } else { 14 });
+        assert_eq!(player.affected.len(), if poisoned { 2 } else { 1 });
+        if poisoned {
+            let effect = player
+                .affected
+                .iter()
+                .find(|effect| effect._type == crate::spells::SPELL_POISON as i16)
+                .unwrap();
+            let duration = effect.duration;
+            assert_eq!(duration, 10);
+            crate::magic::with_saving_roll(0, || {
+                crate::magic::mag_affects(
+                    &mut world.game,
+                    &mut world.chars,
+                    &mut world.db,
+                    &mut world.objs,
+                    10,
+                    world.player,
+                    world.player,
+                    crate::spells::SPELL_POISON,
+                    crate::spells::SAVING_SPELL,
+                );
+            });
+            assert_eq!(world.chars.get(world.player).get_str(), 12);
+            assert_eq!(world.chars.get(world.player).affected.len(), 2);
+            crate::magic::mag_unaffects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                crate::spells::SPELL_REMOVE_POISON,
+                0,
+            );
+            let player = world.chars.get(world.player);
+            assert!(!player.aff_flagged(AffectFlags::POISON));
+            assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+            assert_eq!(player.get_str(), 14);
+            assert_eq!(player.affected.len(), 1);
+        } else {
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert!(
+                output.contains(crate::config::NOEFFECT.trim()),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chill_touch_saves_shorten_duration_and_recasts_do_not_stack_strength_loss() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    world.chars.get_mut(world.player).real_abils.str = 14;
+    world.chars.get_mut(world.player).set_str(14);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_save(crate::spells::SAVING_SPELL as usize, -100);
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_DETECT_INVIS,
+        crate::spells::SAVING_SPELL,
+    );
+    for (roll, expected_duration) in [(0, 4), (99, 5)] {
+        crate::magic::with_saving_roll(roll, || {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                crate::spells::SPELL_CHILL_TOUCH,
+                crate::spells::SAVING_SPELL,
+            );
+        });
+        let player = world.chars.get(world.player);
+        assert_eq!(player.get_str(), 13);
+        assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+        let effects: Vec<_> = player
+            .affected
+            .iter()
+            .filter(|af| af._type == crate::spells::SPELL_CHILL_TOUCH as i16)
+            .collect();
+        assert_eq!(effects.len(), 1);
+        let duration = effects[0].duration;
+        let modifier = effects[0].modifier;
+        assert_eq!(duration, expected_duration);
+        assert_eq!(modifier, -1);
+    }
+    for effect in &mut world.chars.get_mut(world.player).affected {
+        if effect._type == crate::spells::SPELL_CHILL_TOUCH as i16 {
+            effect.duration = 0;
+        }
+    }
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    let player = world.chars.get(world.player);
+    assert_eq!(player.get_str(), 14);
+    assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(player.affected.len(), 1);
+}
+
+#[test]
+fn healing_caps_hit_points_and_recovers_injured_positions() {
+    for (spell, min_healing, max_healing, message) in [
+        (crate::spells::SPELL_CURE_LIGHT, 4, 11, "You feel better."),
+        (
+            crate::spells::SPELL_CURE_CRITIC,
+            8,
+            29,
+            "You feel a lot better!",
+        ),
+        (
+            crate::spells::SPELL_HEAL,
+            103,
+            124,
+            "A warm feeling floods your body.",
+        ),
+    ] {
+        let mut world = TestWorld::new();
+        world.chars.get_mut(world.player).set_hit(-2);
+        world.chars.get_mut(world.player).set_pos(Position::Stunned);
+        crate::magic::mag_points(
+            &mut world.game,
+            &mut world.chars,
+            8,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+        let player = world.chars.get(world.player);
+        assert!(
+            ((min_healing - 2).min(100)..=(max_healing - 2).min(100))
+                .contains(&(player.get_hit() as i32)),
+            "spell={spell}, hp={}",
+            player.get_hit()
+        );
+        assert_eq!(player.get_pos(), Position::Standing);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(output.contains(message), "{output:?}");
+
+        world.chars.get_mut(world.player).set_max_hit(i16::MAX);
+        world.chars.get_mut(world.player).set_hit(i16::MAX - 1);
+        crate::magic::mag_points(
+            &mut world.game,
+            &mut world.chars,
+            8,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_hit(),
+            i16::MAX,
+            "spell={spell}"
+        );
+    }
+}
+
+#[test]
+fn heal_dispatch_cures_blindness_and_restores_health_unless_magic_is_blocked() {
+    for (blind, no_magic, stunned) in [
+        (true, false, true),
+        (true, false, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        if no_magic {
+            world.db.world[0].room_flags.insert(RoomFlags::NOMAGIC);
+        }
+        if blind {
+            for (location, modifier) in [(ApplyType::Hitroll, -4), (ApplyType::Ac, 40)] {
+                crate::handler::affect_to_char(
+                    &world.objs,
+                    world.chars.get_mut(world.player),
+                    AffectedType {
+                        _type: crate::spells::SPELL_BLINDNESS as i16,
+                        duration: 2,
+                        modifier,
+                        location,
+                        bitvector: AffectFlags::BLIND,
+                    },
+                );
+            }
+        }
+        world
+            .chars
+            .get_mut(world.player)
+            .set_hit(if stunned { -2 } else { 10 });
+        world.chars.get_mut(world.player).set_pos(if stunned {
+            Position::Stunned
+        } else {
+            Position::Standing
+        });
+        let result = crate::spell_parser::call_magic(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            Some(world.player),
+            None,
+            crate::spells::SPELL_HEAL,
+            10,
+            crate::spells::CAST_SPELL,
+        );
+        let player = world.chars.get(world.player);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        if no_magic {
+            assert_eq!(result, 0);
+            assert_eq!(player.get_hit(), -2);
+            assert_eq!(player.get_pos(), Position::Stunned);
+            assert!(player.aff_flagged(AffectFlags::BLIND));
+            assert_eq!(player.affected.len(), 2);
+            assert!(output.contains("magic fizzles"), "{output:?}");
+        } else {
+            assert_eq!(result, 1);
+            assert_eq!(player.get_hit(), 100);
+            assert_eq!(player.get_pos(), Position::Standing);
+            assert!(!player.aff_flagged(AffectFlags::BLIND));
+            assert!(player.affected.is_empty());
+            assert_eq!(
+                output.contains("Your vision returns!"),
+                blind && !stunned,
+                "{output:?}"
+            );
+            assert!(
+                output.contains("A warm feeling floods your body."),
+                "{output:?}"
+            );
+            assert!(
+                !output.contains(crate::config::NOEFFECT.trim()),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn magic_dispatch_blocks_violent_spells_in_peaceful_rooms_but_allows_buffs() {
+    for (peaceful, no_magic) in [(true, false), (false, true), (true, true), (false, false)] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        let (_, witness) = add_player(&mut world, "Bob", 0);
+        if peaceful {
+            world.db.world[0].room_flags.insert(RoomFlags::PEACEFUL);
+        }
+        if no_magic {
+            world.db.world[0].room_flags.insert(RoomFlags::NOMAGIC);
+        }
+        let cast = |world: &mut TestWorld| {
+            crate::spell_parser::call_magic(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player,
+                Some(guard),
+                None,
+                crate::spells::SPELL_MAGIC_MISSILE,
+                10,
+                crate::spells::CAST_SPELL,
+            )
+        };
+        let result = if peaceful || no_magic {
+            cast(&mut world)
+        } else {
+            crate::magic::with_saving_roll(0, || cast(&mut world))
+        };
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let observed = String::from_utf8_lossy(&world.game.descriptors.get(witness).output);
+        if no_magic {
+            assert_eq!(result, 0);
+            assert!(output.contains("magic fizzles out"), "{output:?}");
+            assert!(observed.contains("magic fizzles out"), "{observed:?}");
+            assert!(!output.contains("violent magic"));
+        } else if peaceful {
+            assert_eq!(result, 0);
+            assert!(
+                output.contains("dispelling your violent magic"),
+                "{output:?}"
+            );
+            assert!(observed.contains("White light"), "{observed:?}");
+        } else {
+            assert_eq!(result, 1);
+            assert!((991..=998).contains(&world.chars.get(guard).get_hit()));
+            assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+        }
+        if peaceful || no_magic {
+            assert_eq!(world.chars.get(guard).get_hit(), 1_000);
+            assert!(world.db.combat_list.is_empty());
+        }
+        let base_ac = world.chars.get(world.player).get_ac();
+        let result = crate::spell_parser::call_magic(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            Some(world.player),
+            None,
+            crate::spells::SPELL_ARMOR,
+            10,
+            crate::spells::CAST_SPELL,
+        );
+        assert_eq!(result, if no_magic { 0 } else { 1 });
+        assert_eq!(
+            world.chars.get(world.player).get_ac(),
+            base_ac - if no_magic { 0 } else { 20 }
+        );
+    }
+}
+
+#[test]
+fn magic_dispatch_uses_saving_throw_for_each_cast_source() {
+    for (cast_type, expected_save) in [
+        (crate::spells::CAST_SPELL, crate::spells::SAVING_SPELL),
+        (crate::spells::CAST_STAFF, crate::spells::SAVING_ROD),
+        (crate::spells::CAST_SCROLL, crate::spells::SAVING_ROD),
+        (crate::spells::CAST_POTION, crate::spells::SAVING_ROD),
+        (crate::spells::CAST_WAND, crate::spells::SAVING_ROD),
+        (-1, crate::spells::SAVING_BREATH),
+    ] {
+        for favorable_save in [
+            crate::spells::SAVING_SPELL,
+            crate::spells::SAVING_ROD,
+            crate::spells::SAVING_BREATH,
+        ] {
+            let mut world = TestWorld::new();
+            let guard = setup_mobile_for_activity(&mut world, 0);
+            world.chars.get_mut(guard).set_level(2);
+            for save in [
+                crate::spells::SAVING_SPELL,
+                crate::spells::SAVING_ROD,
+                crate::spells::SAVING_BREATH,
+            ] {
+                world.chars.get_mut(guard).set_save(
+                    save as usize,
+                    if save == favorable_save { -100 } else { 100 },
+                );
+            }
+            world.db.spell_info[crate::spells::SPELL_ENERGY_DRAIN as usize].routines =
+                crate::spells::MAG_DAMAGE;
+            let result = crate::magic::with_saving_roll(99, || {
+                crate::spell_parser::call_magic(
+                    &mut world.game,
+                    &mut world.chars,
+                    &mut world.db,
+                    &mut world.texts,
+                    &mut world.objs,
+                    world.player,
+                    Some(guard),
+                    None,
+                    crate::spells::SPELL_ENERGY_DRAIN,
+                    10,
+                    cast_type,
+                )
+            });
+            assert_eq!(result, 1);
+            assert_eq!(
+                world.chars.get(guard).get_hit(),
+                if favorable_save == expected_save {
+                    950
+                } else {
+                    900
+                },
+                "cast_type={cast_type}, favorable_save={favorable_save}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lethal_chill_touch_skips_secondary_effect_but_nonlethal_cast_applies_it() {
+    for lethal in [false, true] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.chars.get_mut(guard).real_abils.str = 15;
+        world.chars.get_mut(guard).set_str(15);
+        world
+            .chars
+            .get_mut(guard)
+            .set_hit(if lethal { -10 } else { 100 });
+        if lethal {
+            world
+                .chars
+                .get_mut(guard)
+                .set_pos(Position::MortallyWounded);
+        }
+        let result = crate::magic::with_saving_roll(0, || {
+            crate::spell_parser::call_magic(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player,
+                Some(guard),
+                None,
+                crate::spells::SPELL_CHILL_TOUCH,
+                10,
+                crate::spells::CAST_SPELL,
+            )
+        });
+        let npc = world.chars.get(guard);
+        if lethal {
+            assert_eq!(result, -1);
+            assert!(npc.mob_flagged(MOB_NOTDEADYET));
+            assert!(npc.affected.is_empty());
+            assert_eq!(npc.get_str(), 15);
+            assert!(world.db.world[0].contents.iter().any(|&id| world
+                .objs
+                .get(id)
+                .short_description
+                .as_ref()
+                == "the corpse of a guard"));
+        } else {
+            assert_eq!(result, 1);
+            assert!(!npc.mob_flagged(MOB_NOTDEADYET));
+            assert!((91..=98).contains(&npc.get_hit()));
+            assert_eq!(npc.get_str(), 14);
+            assert_eq!(npc.affected.len(), 1);
+            let spell = npc.affected[0]._type;
+            assert_eq!(spell, crate::spells::SPELL_CHILL_TOUCH as i16);
+        }
+    }
+}
+
+#[test]
+fn group_armor_affects_only_group_members_in_the_casters_room() {
+    let mut world = TestWorld::new();
+    let (leader, _) = add_player(&mut world, "Bob", 1);
+    let (nearby, _) = add_player(&mut world, "Carol", 0);
+    let (distant, _) = add_player(&mut world, "Dana", 1);
+    let (ungrouped, _) = add_player(&mut world, "Eve", 0);
+    for follower in [world.player, nearby, distant, ungrouped] {
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            follower,
+            leader,
+        );
+    }
+    for member in [world.player, leader, nearby, distant] {
+        world
+            .chars
+            .get_mut(member)
+            .set_aff_flags_bits(AffectFlags::GROUP);
+    }
+    let base: Vec<_> = [world.player, leader, nearby, distant, ungrouped]
+        .iter()
+        .map(|&id| world.chars.get(id).get_ac())
+        .collect();
+    crate::magic::mag_groups(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_GROUP_ARMOR,
+        crate::spells::SAVING_SPELL,
+    );
+    for (index, id) in [world.player, leader, nearby, distant, ungrouped]
+        .into_iter()
+        .enumerate()
+    {
+        let affected = id == world.player || id == nearby;
+        assert_eq!(
+            world.chars.get(id).get_ac(),
+            base[index] - if affected { 20 } else { 0 },
+            "member={index}"
+        );
+        assert_eq!(
+            world.chars.get(id).affected.len(),
+            usize::from(affected),
+            "member={index}"
+        );
+    }
+}
+
+#[test]
+fn group_armor_includes_a_present_leader_and_requires_a_grouped_caster() {
+    let mut world = TestWorld::new();
+    let (leader, _) = add_player(&mut world, "Bob", 0);
+    crate::util::add_follower(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        world.player,
+        leader,
+    );
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::GROUP);
+    world
+        .chars
+        .get_mut(leader)
+        .set_aff_flags_bits(AffectFlags::GROUP);
+    crate::magic::mag_groups(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_GROUP_ARMOR,
+        crate::spells::SAVING_SPELL,
+    );
+    for id in [world.player, leader] {
+        assert_eq!(world.chars.get(id).affected.len(), 1);
+        let duration = world.chars.get(id).affected[0].duration;
+        assert_eq!(duration, 24);
+    }
+    world
+        .chars
+        .get_mut(world.player)
+        .remove_aff_flags(AffectFlags::GROUP);
+    crate::magic::mag_groups(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_GROUP_ARMOR,
+        crate::spells::SAVING_SPELL,
+    );
+    for id in [world.player, leader] {
+        assert_eq!(world.chars.get(id).affected.len(), 1);
+        let duration = world.chars.get(id).affected[0].duration;
+        assert_eq!(duration, 24);
+    }
+}
+
+#[test]
+fn group_recall_moves_only_present_grouped_players_and_caster() {
+    let mut world = TestWorld::new();
+    world.db.world.push(room(102, "Mortal start"));
+    world.db.r_mortal_start_room = 2;
+    let (leader, _) = add_player(&mut world, "Bob", 0);
+    let (nearby, _) = add_player(&mut world, "Carol", 0);
+    let (distant, _) = add_player(&mut world, "Dana", 1);
+    let (ungrouped, _) = add_player(&mut world, "Eve", 0);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    for follower in [world.player, nearby, distant, ungrouped, guard] {
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            follower,
+            leader,
+        );
+    }
+    for member in [world.player, leader, nearby, distant, guard] {
+        world
+            .chars
+            .get_mut(member)
+            .set_aff_flags_bits(AffectFlags::GROUP);
+    }
+    crate::magic::mag_groups(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_GROUP_RECALL,
+        crate::spells::SAVING_SPELL,
+    );
+    for id in [world.player, leader, nearby] {
+        assert_eq!(world.chars.get(id).in_room(), 2);
+        assert!(world.db.world[2].peoples.contains(&id));
+        assert!(!world.db.world[0].peoples.contains(&id));
+    }
+    assert_eq!(world.chars.get(distant).in_room(), 1);
+    assert_eq!(world.chars.get(ungrouped).in_room(), 0);
+    assert_eq!(world.chars.get(guard).in_room(), 0);
+    for follower in [world.player, nearby, distant, ungrouped, guard] {
+        assert_eq!(world.chars.get(follower).master, Some(leader));
+    }
+}
+
+#[test]
+fn group_heal_restores_nearby_group_members_without_curing_blindness() {
+    let mut world = TestWorld::new();
+    let (nearby, _) = add_player(&mut world, "Bob", 0);
+    let (distant, _) = add_player(&mut world, "Carol", 1);
+    let (ungrouped, _) = add_player(&mut world, "Dana", 0);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    for follower in [nearby, distant, ungrouped, guard] {
+        crate::util::add_follower(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            follower,
+            world.player,
+        );
+    }
+    for id in [world.player, nearby, distant, guard] {
+        world
+            .chars
+            .get_mut(id)
+            .set_aff_flags_bits(AffectFlags::GROUP);
+    }
+    for id in [world.player, nearby, distant, ungrouped, guard] {
+        world.chars.get_mut(id).set_max_hit(100);
+        world.chars.get_mut(id).set_hit(1);
+    }
+    crate::handler::affect_to_char(
+        &world.objs,
+        world.chars.get_mut(nearby),
+        AffectedType {
+            _type: crate::spells::SPELL_BLINDNESS as i16,
+            duration: 2,
+            modifier: -4,
+            location: ApplyType::Hitroll,
+            bitvector: AffectFlags::BLIND,
+        },
+    );
+    crate::magic::mag_groups(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_GROUP_HEAL,
+        crate::spells::SAVING_SPELL,
+    );
+    for id in [world.player, nearby, guard] {
+        assert_eq!(world.chars.get(id).get_hit(), 100);
+    }
+    for id in [distant, ungrouped] {
+        assert_eq!(world.chars.get(id).get_hit(), 1);
+    }
+    assert!(world.chars.get(nearby).aff_flagged(AffectFlags::BLIND));
+    assert_eq!(world.chars.get(nearby).affected.len(), 1);
+}
+
+#[test]
+fn earthquake_hits_hostile_npcs_but_spares_players_and_charmed_npcs() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    let (bystander, _) = add_player(&mut world, "Bob", 0);
+    let (immortal, _) = add_player(&mut world, "Carol", 0);
+    world.chars.get_mut(immortal).set_level(LVL_IMMORT);
+    for id in [bystander, immortal] {
+        world.chars.get_mut(id).set_max_hit(1_000);
+        world.chars.get_mut(id).set_hit(1_000);
+    }
+    let mut pet = CharData::default();
+    pet.player.name = Rc::from("pet");
+    pet.player.short_descr = Rc::from("a pet");
+    pet.set_mob_flags_bit(MOB_ISNPC);
+    pet.set_aff_flags_bits(AffectFlags::CHARM);
+    pet.set_pos(Position::Standing);
+    pet.set_level(10);
+    pet.set_max_hit(1_000);
+    pet.set_hit(1_000);
+    let pet = world.chars.push(pet);
+    world.db.char_to_room(&mut world.chars, &world.objs, pet, 0);
+    let mut distant = CharData::default();
+    distant.player.name = Rc::from("distant guard");
+    distant.set_mob_flags_bit(MOB_ISNPC);
+    distant.set_pos(Position::Standing);
+    distant.set_level(10);
+    distant.set_max_hit(1_000);
+    distant.set_hit(1_000);
+    let distant = world.chars.push(distant);
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, distant, 1);
+    crate::magic::with_saving_roll(0, || {
+        crate::magic::mag_areas(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            10,
+            world.player,
+            crate::spells::SPELL_EARTHQUAKE,
+            crate::spells::SAVING_SPELL,
+        );
+    });
+    assert!((974..=988).contains(&world.chars.get(guard).get_hit()));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    for id in [bystander, immortal, pet, distant] {
+        assert_eq!(world.chars.get(id).get_hit(), 1_000);
+        assert_eq!(world.chars.get(id).fighting_id(), None);
+    }
+    assert_eq!(world.chars.get(world.player).get_hit(), 100);
+}
+
+#[test]
+fn npc_earthquake_can_hit_players_and_charmed_npcs_but_spares_immortals() {
+    let mut world = TestWorld::new();
+    let caster = setup_mobile_for_activity(&mut world, 0);
+    let (immortal, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(immortal).set_level(LVL_IMMORT);
+    for id in [world.player, immortal] {
+        world.chars.get_mut(id).set_max_hit(1_000);
+        world.chars.get_mut(id).set_hit(1_000);
+    }
+    let mut pet = CharData::default();
+    pet.player.name = Rc::from("pet");
+    pet.player.short_descr = Rc::from("a pet");
+    pet.set_mob_flags_bit(MOB_ISNPC);
+    pet.set_aff_flags_bits(AffectFlags::CHARM);
+    pet.set_pos(Position::Standing);
+    pet.set_level(10);
+    pet.set_max_hit(1_000);
+    pet.set_hit(1_000);
+    let pet = world.chars.push(pet);
+    world.db.char_to_room(&mut world.chars, &world.objs, pet, 0);
+    crate::magic::mag_areas(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        caster,
+        crate::spells::SPELL_EARTHQUAKE,
+        crate::spells::SAVING_SPELL,
+    );
+    assert!((974..=994).contains(&world.chars.get(world.player).get_hit()));
+    assert!((974..=994).contains(&world.chars.get(pet).get_hit()));
+    assert_eq!(world.chars.get(immortal).get_hit(), 1_000);
+    assert_eq!(world.chars.get(caster).get_hit(), 1_000);
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(caster));
+    assert_eq!(world.chars.get(pet).fighting_id(), Some(caster));
+    assert_eq!(world.chars.get(immortal).fighting_id(), None);
+}
+
+#[test]
+fn earthquake_continues_to_other_targets_after_an_npc_dies() {
+    let mut world = TestWorld::new();
+    let first = setup_mobile_for_activity(&mut world, 0);
+    world.db.character_list.push(world.player);
+    world.chars.get_mut(first).set_hit(-10);
+    world
+        .chars
+        .get_mut(first)
+        .set_pos(Position::MortallyWounded);
+    let mut second = CharData::default();
+    second.player.name = Rc::from("second guard");
+    second.player.short_descr = Rc::from("a second guard");
+    second.set_mob_flags_bit(MOB_ISNPC);
+    second.set_pos(Position::Standing);
+    second.set_level(10);
+    second.set_max_hit(1_000);
+    second.set_hit(1_000);
+    let second = world.chars.push(second);
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, second, 0);
+    world.db.character_list.push(second);
+    crate::magic::mag_areas(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        10,
+        world.player,
+        crate::spells::SPELL_EARTHQUAKE,
+        crate::spells::SAVING_SPELL,
+    );
+    assert!(world.chars.get(first).mob_flagged(MOB_NOTDEADYET));
+    assert!((974..=994).contains(&world.chars.get(second).get_hit()));
+    assert_eq!(world.chars.get(second).fighting_id(), Some(world.player));
+    assert!(world.db.world[0].contents.iter().any(|&id| world
+        .objs
+        .get(id)
+        .short_description
+        .as_ref()
+        == "the corpse of a guard"));
+    world.game.extract_pending_chars(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+    );
+    assert!(!world.db.world[0].peoples.contains(&first));
+    assert!(!world.db.character_list.contains(&first));
+    assert!(world.db.world[0].peoples.contains(&second));
+    assert!(world.db.character_list.contains(&second));
+    assert_eq!(world.chars.get(second).fighting_id(), Some(world.player));
+}
+
+#[test]
+fn animate_dead_gives_corpse_inventory_to_the_zombie() {
+    let mut world = TestWorld::new();
+    let mut zombie = CharData::default();
+    zombie.player.name = Rc::from("zombie");
+    zombie.player.short_descr = Rc::from("a zombie");
+    zombie.set_mob_flags_bit(MOB_ISNPC);
+    zombie.set_pos(Position::Standing);
+    zombie.set_max_hit(1);
+    zombie.set_hit(1);
+    zombie.points.mana = 1;
+    world.db.mob_protos.push(zombie);
+    world.db.mob_index.push(IndexData {
+        vnum: 11,
+        number: 0,
+        func: None,
+    });
+    let mut corpse = ObjData {
+        item_number: -1,
+        name: Rc::from("corpse"),
+        short_description: Rc::from("a corpse"),
+        ..ObjData::default()
+    };
+    corpse.set_in_room(NOWHERE);
+    corpse.set_obj_type(ItemType::Container);
+    corpse.set_obj_val(3, 1);
+    let corpse = world.objs.push(corpse);
+    world.db.obj_to_room(world.objs.get_mut(corpse), 0);
+    world.db.object_list.push(corpse);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    world.objs.get_mut(world.key).set_in_room(NOWHERE);
+    crate::handler::obj_to_obj(&mut world.chars, &mut world.objs, world.key, corpse);
+    crate::magic::with_summon_roll(10, || {
+        crate::magic::mag_summons(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            Some(corpse),
+            crate::spells::SPELL_ANIMATE_DEAD,
+            0,
+        );
+    });
+    let followers = &world.chars.get(world.player).followers;
+    assert_eq!(followers.len(), 1);
+    let zombie = followers[0].follower;
+    assert_eq!(world.chars.get(zombie).in_room(), 0);
+    assert_eq!(world.chars.get(zombie).master, Some(world.player));
+    assert!(world.chars.get(zombie).aff_flagged(AffectFlags::CHARM));
+    assert!(world.chars.get(zombie).carrying.contains(&world.key));
+    assert_eq!(world.objs.get(world.key).carried_by, Some(zombie));
+    assert_eq!(world.objs.get(world.key).in_obj, None);
+    assert!(!world.chars.get(world.player).carrying.contains(&world.key));
+    assert!(!world.db.world[0].contents.contains(&corpse));
+    assert!(!world.db.object_list.contains(&corpse));
+}
+
+#[test]
+fn animate_dead_failures_leave_corpse_and_contents_untouched() {
+    for case in [
+        "no_target",
+        "not_corpse",
+        "charmed",
+        "failed_roll",
+        "missing_prototype",
+    ] {
+        let mut world = TestWorld::new();
+        let mut corpse = ObjData {
+            item_number: -1,
+            name: Rc::from("corpse"),
+            short_description: Rc::from("a corpse"),
+            ..ObjData::default()
+        };
+        corpse.set_in_room(NOWHERE);
+        corpse.set_obj_type(ItemType::Container);
+        corpse.set_obj_val(3, 1);
+        let corpse = world.objs.push(corpse);
+        world.db.obj_to_room(world.objs.get_mut(corpse), 0);
+        world.db.object_list.push(corpse);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        world.objs.get_mut(world.key).set_in_room(NOWHERE);
+        crate::handler::obj_to_obj(&mut world.chars, &mut world.objs, world.key, corpse);
+        if case == "charmed" {
+            world
+                .chars
+                .get_mut(world.player)
+                .set_aff_flags_bits(AffectFlags::CHARM);
+        }
+        let target = match case {
+            "no_target" => None,
+            "not_corpse" => Some(world.key),
+            _ => Some(corpse),
+        };
+        let cast = |world: &mut TestWorld| {
+            crate::magic::mag_summons(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                target,
+                crate::spells::SPELL_ANIMATE_DEAD,
+                0,
+            );
+        };
+        match case {
+            "failed_roll" => crate::magic::with_summon_roll(9, || cast(&mut world)),
+            "missing_prototype" => crate::magic::with_summon_roll(10, || cast(&mut world)),
+            _ => cast(&mut world),
+        }
+        assert!(world.db.world[0].contents.contains(&corpse), "{case}");
+        assert!(world.db.object_list.contains(&corpse), "{case}");
+        assert!(
+            world.objs.get(corpse).contains.contains(&world.key),
+            "{case}"
+        );
+        assert_eq!(world.objs.get(world.key).in_obj, Some(corpse), "{case}");
+        assert_eq!(world.objs.get(world.key).carried_by, None, "{case}");
+        assert!(world.chars.get(world.player).followers.is_empty(), "{case}");
+        assert!(world.chars.get(world.player).carrying.is_empty(), "{case}");
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let expected = match case {
+            "no_target" | "not_corpse" => "There is no corpse!",
+            "charmed" => "too giddy",
+            "missing_prototype" => "don't quite remember",
+            _ => "",
+        };
+        assert!(
+            !output.is_empty() && output.contains(expected),
+            "{case}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn clone_respects_failure_threshold_and_preserves_its_prototype() {
+    for case in ["failure", "success", "missing_prototype", "charmed"] {
+        let mut world = TestWorld::new();
+        if case != "missing_prototype" {
+            let mut prototype = CharData::default();
+            prototype.player.name = Rc::from("prototype clone");
+            prototype.player.short_descr = Rc::from("a blank clone");
+            prototype.set_mob_flags_bit(MOB_ISNPC);
+            prototype.set_pos(Position::Standing);
+            prototype.set_max_hit(1);
+            prototype.set_hit(1);
+            prototype.points.mana = 1;
+            world.db.mob_protos.push(prototype);
+            world.db.mob_index.push(IndexData {
+                vnum: 10,
+                number: 0,
+                func: None,
+            });
+        }
+        if case == "charmed" {
+            world
+                .chars
+                .get_mut(world.player)
+                .set_aff_flags_bits(AffectFlags::CHARM);
+        }
+        let cast = |world: &mut TestWorld| {
+            crate::magic::mag_summons(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                None,
+                crate::spells::SPELL_CLONE,
+                0,
+            );
+        };
+        if case == "charmed" {
+            cast(&mut world);
+        } else {
+            crate::magic::with_summon_roll(if case == "failure" { 49 } else { 50 }, || {
+                cast(&mut world)
+            });
+        }
+        let followers = &world.chars.get(world.player).followers;
+        if case == "success" {
+            assert_eq!(followers.len(), 1);
+            let clone = world.chars.get(followers[0].follower);
+            assert!(clone.is_npc());
+            assert_eq!(clone.master, Some(world.player));
+            assert!(clone.aff_flagged(AffectFlags::CHARM));
+            assert_eq!(clone.in_room(), 0);
+            assert_eq!(clone.get_name().as_ref(), "Alice");
+            assert_eq!(clone.player.short_descr.as_ref(), "Alice");
+            assert_eq!(world.db.mob_index[0].number, 1);
+        } else {
+            assert!(followers.is_empty(), "{case}");
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert!(!output.is_empty(), "{case}");
+        }
+        if case != "missing_prototype" {
+            assert_eq!(
+                world.db.mob_protos[0].player.name.as_ref(),
+                "prototype clone"
+            );
+            assert_eq!(
+                world.db.mob_protos[0].player.short_descr.as_ref(),
+                "a blank clone"
+            );
+        }
+    }
+}
+
+#[test]
+fn identify_potion_reports_independent_flags_and_separated_spells() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let obj = world.objs.get_mut(world.key);
+    obj.set_obj_type(ItemType::Potion);
+    obj.set_obj_affect(AffectFlags::INVISIBLE);
+    obj.set_obj_extra_bit(ExtraFlags::GLOW);
+    obj.set_obj_val(1, crate::spells::SPELL_ARMOR);
+    obj.set_obj_val(2, crate::spells::SPELL_BLESS);
+    obj.set_obj_val(3, 0);
+    crate::spells::spell_identify(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        None,
+        Some(world.key),
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(output.contains("Item type: POTION\r\n"), "{output:?}");
+    assert!(
+        output.contains("Item will give you following abilities:  INVIS \r\n"),
+        "{output:?}"
+    );
+    assert!(output.contains("Item is: GLOW \r\n"), "{output:?}");
+    assert!(
+        output.contains("This POTION casts:  armor bless\r\n"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn identify_weapon_reports_fractional_average_damage() {
+    let mut world = TestWorld::new();
+    let obj = world.objs.get_mut(world.key);
+    obj.set_obj_type(ItemType::Weapon);
+    obj.set_obj_val(1, 1);
+    obj.set_obj_val(2, 4);
+    crate::spells::spell_identify(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        Some(world.player),
+        None,
+        Some(world.key),
+    );
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+    assert!(
+        output.contains("Damage Dice is '1D4' for an average per-round damage of 2.5."),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn identify_wand_reports_charges_and_distinct_equipment_modifiers() {
+    for (maximum, remaining, expected_charges) in [
+        (1, 0, "It has 1 maximum charge and 0 remaining."),
+        (3, 2, "It has 3 maximum charges and 2 remaining."),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        let obj = world.objs.get_mut(world.key);
+        obj.set_obj_type(ItemType::Wand);
+        obj.set_obj_val(1, maximum);
+        obj.set_obj_val(2, remaining);
+        obj.set_obj_val(3, crate::spells::SPELL_ARMOR);
+        obj.affected[0].location = ApplyType::Str;
+        obj.affected[0].modifier = 2;
+        obj.affected[1].location = ApplyType::Hitroll;
+        obj.affected[1].modifier = -1;
+        crate::spells::spell_identify(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        for expected in [
+            "Item type: WAND",
+            "Item is: NOBITS",
+            "This WAND casts: armor",
+            expected_charges,
+            "Affects: STR By 2",
+            "Affects: HITROLL By -1",
+        ] {
+            assert!(
+                output.contains(expected),
+                "missing {expected:?} in {output:?}"
+            );
+        }
+        assert_eq!(
+            output.matches("Can affect you as :").count(),
+            1,
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn enchant_weapon_respects_level_alignment_and_existing_magic() {
+    for (level, alignment, expected_hit, expected_dam, color, anti) in [
+        (17, 0, 1, 1, "yellow", ExtraFlags::empty()),
+        (18, 350, 2, 1, "blue", ExtraFlags::ANTI_EVIL),
+        (19, -350, 2, 1, "red", ExtraFlags::ANTI_GOOD),
+        (20, 0, 2, 2, "yellow", ExtraFlags::empty()),
+    ] {
+        let mut world = TestWorld::new();
+        world.chars.get_mut(world.player).set_alignment(alignment);
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+        crate::spells::spell_enchant_weapon(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            level,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        let obj = world.objs.get(world.key);
+        assert!(obj.obj_flagged(ExtraFlags::MAGIC));
+        assert_eq!(
+            obj.get_obj_extra() & (ExtraFlags::ANTI_GOOD | ExtraFlags::ANTI_EVIL),
+            anti
+        );
+        assert_eq!(obj.affected[0].location, ApplyType::Hitroll);
+        assert_eq!(obj.affected[0].modifier, expected_hit);
+        assert_eq!(obj.affected[1].location, ApplyType::Damroll);
+        assert_eq!(obj.affected[1].modifier, expected_dam);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(output.contains(&format!("glows {color}")), "{output:?}");
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        crate::spells::spell_enchant_weapon(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            30,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        assert_eq!(world.objs.get(world.key).affected[0].modifier, expected_hit);
+        assert_eq!(world.objs.get(world.key).affected[1].modifier, expected_dam);
+        assert!(world
+            .game
+            .descriptors
+            .get(world.descriptor)
+            .output
+            .is_empty());
+    }
+    for is_weapon in [false, true] {
+        let mut world = TestWorld::new();
+        if is_weapon {
+            world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+            world.objs.get_mut(world.key).affected[0].location = ApplyType::Str;
+            world.objs.get_mut(world.key).affected[0].modifier = 1;
+        } else {
+            world.objs.get_mut(world.key).set_obj_type(ItemType::Armor);
+        }
+        crate::spells::spell_enchant_weapon(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            20,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        assert!(!world.objs.get(world.key).obj_flagged(ExtraFlags::MAGIC));
+        assert!(world
+            .game
+            .descriptors
+            .get(world.descriptor)
+            .output
+            .is_empty());
+    }
+}
+
+#[test]
+fn enchant_weapon_rejects_existing_affect_in_each_slot() {
+    for slot in 0..crate::structs::MAX_OBJ_AFFECT as usize {
+        let mut world = TestWorld::new();
+        let weapon = world.objs.get_mut(world.key);
+        weapon.set_obj_type(ItemType::Weapon);
+        weapon.affected[slot].location = ApplyType::Str;
+        weapon.affected[slot].modifier = 3;
+        crate::spells::spell_enchant_weapon(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            20,
+            Some(world.player),
+            None,
+            Some(world.key),
+        );
+        let weapon = world.objs.get(world.key);
+        assert!(!weapon.obj_flagged(ExtraFlags::MAGIC), "slot={slot}");
+        for (index, affect) in weapon.affected.iter().enumerate() {
+            assert_eq!(
+                affect.location,
+                if index == slot {
+                    ApplyType::Str
+                } else {
+                    ApplyType::None
+                },
+                "slot={slot}, index={index}"
+            );
+            assert_eq!(
+                affect.modifier,
+                if index == slot { 3 } else { 0 },
+                "slot={slot}, index={index}"
+            );
+        }
+        assert!(
+            world
+                .game
+                .descriptors
+                .get(world.descriptor)
+                .output
+                .is_empty(),
+            "slot={slot}"
+        );
+    }
+}
+
+#[test]
+fn enchanted_weapon_bonuses_combine_with_spells_and_are_removed_when_unequipped() {
+    let mut world = TestWorld::new();
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    world.objs.get_mut(world.key).set_in_room(NOWHERE);
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+    let base_hitroll = world.chars.get(world.player).get_hitroll();
+    let base_damroll = world.chars.get(world.player).get_damroll();
+    crate::spells::spell_enchant_weapon(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        20,
+        Some(world.player),
+        None,
+        Some(world.key),
+    );
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        world.key,
+        WEAR_WIELD,
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_eq(WEAR_WIELD),
+        Some(world.key)
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_hitroll(),
+        base_hitroll + 2
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_damroll(),
+        base_damroll + 2
+    );
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_BLESS,
+        0,
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_hitroll(),
+        base_hitroll + 4
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_damroll(),
+        base_damroll + 2
+    );
+    assert_eq!(
+        world
+            .db
+            .unequip_char(&mut world.chars, &mut world.objs, world.player, WEAR_WIELD),
+        Some(world.key)
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_hitroll(),
+        base_hitroll + 2
+    );
+    assert_eq!(world.chars.get(world.player).get_damroll(), base_damroll);
+    crate::handler::affect_from_char(
+        &mut world.objs,
+        world.chars.get_mut(world.player),
+        crate::spells::SPELL_BLESS as i16,
+    );
+    assert_eq!(world.chars.get(world.player).get_hitroll(), base_hitroll);
+    assert_eq!(world.chars.get(world.player).get_damroll(), base_damroll);
+    assert!(world.chars.get(world.player).affected.is_empty());
+}
+
+#[test]
+fn detect_poison_identifies_object_only_targets() {
+    for item_type in [
+        ItemType::Food,
+        ItemType::Drinkcon,
+        ItemType::Fountain,
+        ItemType::Weapon,
+    ] {
+        for poisoned in [false, true] {
+            let mut world = TestWorld::new();
+            world.objs.get_mut(world.key).set_obj_type(item_type);
+            world
+                .objs
+                .get_mut(world.key)
+                .set_obj_val(3, i32::from(poisoned));
+            crate::spells::spell_detect_poison(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                Some(world.player),
+                None,
+                Some(world.key),
+            );
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            let expected = if item_type == ItemType::Weapon {
+                "should not be consumed"
+            } else if poisoned {
+                "has been contaminated"
+            } else {
+                "safe for consumption"
+            };
+            assert!(
+                output.contains(expected),
+                "type={item_type:?}, poisoned={poisoned}: {output:?}"
+            );
+            assert_eq!(
+                world.objs.get(world.key).get_obj_val(3),
+                i32::from(poisoned)
+            );
+        }
+    }
+}
+
+#[test]
+fn detect_poison_reports_character_and_object_targets_independently() {
+    for (self_target, poisoned) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut world = TestWorld::new();
+        let (other, _) = add_player(&mut world, "Bob", 0);
+        let target = if self_target { world.player } else { other };
+        if poisoned {
+            world
+                .chars
+                .get_mut(target)
+                .set_aff_flags_bits(AffectFlags::POISON);
+        }
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        crate::spells::spell_detect_poison(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            Some(target),
+            Some(world.key),
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let expected = match (self_target, poisoned) {
+            (true, false) => "You feel healthy.",
+            (true, true) => "You can sense poison in your blood.",
+            (false, false) => "is healthy.",
+            (false, true) => "is poisoned.",
+        };
+        assert!(output.contains(expected), "{output:?}");
+        assert!(output.contains("has been contaminated"), "{output:?}");
+        assert_eq!(
+            world.chars.get(target).aff_flagged(AffectFlags::POISON),
+            poisoned
+        );
+    }
+}
+
+#[test]
+fn curse_stacks_both_penalties_and_remove_curse_restores_them() {
+    let mut world = TestWorld::new();
+    world
+        .chars
+        .get_mut(world.player)
+        .set_save(crate::spells::SAVING_SPELL as usize, -100);
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_DETECT_INVIS,
+        crate::spells::SAVING_SPELL,
+    );
+    let base_hitroll = world.chars.get(world.player).get_hitroll();
+    let base_damroll = world.chars.get(world.player).get_damroll();
+    for (roll, expected_penalty, expected_duration) in [(0, 1, 6), (0, 2, 12), (99, 2, 12)] {
+        crate::magic::with_saving_roll(roll, || {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                crate::spells::SPELL_CURSE,
+                crate::spells::SAVING_SPELL,
+            );
+        });
+        let player = world.chars.get(world.player);
+        assert!(player.aff_flagged(AffectFlags::CURSE));
+        assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+        assert_eq!(player.get_hitroll(), base_hitroll - expected_penalty);
+        assert_eq!(player.get_damroll(), base_damroll - expected_penalty);
+        let curses: Vec<_> = player
+            .affected
+            .iter()
+            .filter(|af| af._type == crate::spells::SPELL_CURSE as i16)
+            .collect();
+        assert_eq!(curses.len(), 2);
+        for effect in curses {
+            let duration = effect.duration;
+            let modifier = effect.modifier;
+            assert_eq!(duration, expected_duration);
+            assert_eq!(modifier, -expected_penalty);
+        }
+    }
+    crate::magic::mag_unaffects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_REMOVE_CURSE,
+        0,
+    );
+    let player = world.chars.get(world.player);
+    assert!(!player.aff_flagged(AffectFlags::CURSE));
+    assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(player.get_hitroll(), base_hitroll);
+    assert_eq!(player.get_damroll(), base_damroll);
+    assert_eq!(player.affected.len(), 1);
+}
+
+#[test]
+fn sleep_respects_player_protection_npc_immunity_and_saving_throws() {
+    for case in ["failed_save", "saved", "immune", "player"] {
+        let mut world = TestWorld::new();
+        let flags = if case == "immune" {
+            crate::structs::MOB_NOSLEEP
+        } else {
+            0
+        };
+        let guard = setup_mobile_for_activity(&mut world, flags);
+        let (other, _) = add_player(&mut world, "Bob", 0);
+        let target = if case == "player" { other } else { guard };
+        world
+            .chars
+            .get_mut(target)
+            .set_save(crate::spells::SAVING_SPELL as usize, -100);
+        let cast = |world: &mut TestWorld| {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                target,
+                crate::spells::SPELL_SLEEP,
+                crate::spells::SAVING_SPELL,
+            );
+        };
+        if matches!(case, "saved" | "failed_save") {
+            crate::magic::with_saving_roll(if case == "saved" { 99 } else { 0 }, || {
+                cast(&mut world)
+            });
+        } else {
+            cast(&mut world);
+        }
+        let victim = world.chars.get(target);
+        if case == "failed_save" {
+            assert!(victim.aff_flagged(AffectFlags::SLEEP));
+            assert_eq!(victim.get_pos(), Position::Sleeping);
+            assert_eq!(victim.affected.len(), 1);
+            let duration = victim.affected[0].duration;
+            assert_eq!(duration, 6);
+            world.chars.get_mut(target).affected[0].duration = 0;
+            crate::magic::affect_update(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+            );
+            assert!(!world.chars.get(target).aff_flagged(AffectFlags::SLEEP));
+            assert_eq!(world.chars.get(target).get_pos(), Position::Sleeping);
+        } else {
+            assert!(!victim.aff_flagged(AffectFlags::SLEEP), "{case}");
+            assert!(victim.affected.is_empty(), "{case}");
+            assert_eq!(victim.get_pos(), Position::Standing, "{case}");
+        }
+    }
+}
+
+#[test]
+fn attacking_a_magically_sleeping_npc_removes_only_the_sleep_effect() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        guard,
+        crate::spells::SPELL_DETECT_INVIS,
+        crate::spells::SAVING_SPELL,
+    );
+    crate::magic::with_saving_roll(0, || {
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            guard,
+            crate::spells::SPELL_SLEEP,
+            crate::spells::SAVING_SPELL,
+        );
+    });
+    assert_eq!(world.chars.get(guard).get_pos(), Position::Sleeping);
+    assert!(world.chars.get(guard).aff_flagged(AffectFlags::SLEEP));
+    let damage = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        guard,
+        1,
+        crate::spells::SKILL_BASH,
+    );
+    assert_eq!(damage, 1);
+    let npc = world.chars.get(guard);
+    assert_eq!(npc.get_hit(), 999);
+    assert_eq!(npc.get_pos(), Position::Fighting);
+    assert_eq!(npc.fighting_id(), Some(world.player));
+    assert!(!npc.aff_flagged(AffectFlags::SLEEP));
+    assert!(npc.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(npc.affected.len(), 1);
+    let spell = npc.affected[0]._type;
+    assert_eq!(spell, crate::spells::SPELL_DETECT_INVIS as i16);
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+}
+
+#[test]
+fn attacking_breaks_invisibility_and_hide_but_preserves_other_magic() {
+    let mut world = TestWorld::new();
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    let (_, witness) = add_player(&mut world, "Bob", 0);
+    let base_ac = world.chars.get(world.player).get_ac();
+    for spell in [
+        crate::spells::SPELL_INVISIBLE,
+        crate::spells::SPELL_DETECT_INVIS,
+    ] {
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            spell,
+            crate::spells::SAVING_SPELL,
+        );
+    }
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::HIDE);
+    assert_eq!(world.chars.get(world.player).get_ac(), base_ac - 40);
+    world.game.descriptors.get_mut(witness).output.clear();
+    let damage = world.game.damage(
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        guard,
+        1,
+        crate::spells::SKILL_BASH,
+    );
+    assert_eq!(damage, 1);
+    let player = world.chars.get(world.player);
+    assert!(!player.aff_flagged(AffectFlags::INVISIBLE | AffectFlags::HIDE));
+    assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(player.get_ac(), base_ac);
+    assert_eq!(player.affected.len(), 1);
+    let spell = player.affected[0]._type;
+    assert_eq!(spell, crate::spells::SPELL_DETECT_INVIS as i16);
+    assert_eq!(player.fighting_id(), Some(guard));
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    let output = String::from_utf8_lossy(&world.game.descriptors.get(witness).output);
+    assert!(
+        output.contains("Alice slowly fades into existence."),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn sanctuary_halves_damage_with_the_expected_rounding_and_minimum() {
+    for (incoming, protected_damage, ordinary_damage) in [
+        (0, 0, 0),
+        (1, 1, 1),
+        (2, 1, 2),
+        (3, 1, 3),
+        (100, 50, 100),
+        (101, 50, 100),
+    ] {
+        for protected in [false, true] {
+            let mut world = TestWorld::new();
+            let guard = setup_mobile_for_activity(&mut world, 0);
+            if protected {
+                crate::magic::mag_affects(
+                    &mut world.game,
+                    &mut world.chars,
+                    &mut world.db,
+                    &mut world.objs,
+                    10,
+                    world.player,
+                    guard,
+                    crate::spells::SPELL_SANCTUARY,
+                    0,
+                );
+            }
+            let damage = world.game.damage(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player,
+                guard,
+                incoming,
+                crate::spells::SKILL_BASH,
+            );
+            let expected = if protected {
+                protected_damage
+            } else {
+                ordinary_damage
+            };
+            assert_eq!(
+                damage, expected,
+                "incoming={incoming}, protected={protected}"
+            );
+            assert_eq!(world.chars.get(guard).get_hit(), 1_000 - expected as i16);
+            assert_eq!(
+                world.chars.get(guard).aff_flagged(AffectFlags::SANCTUARY),
+                protected
+            );
+        }
+    }
+}
+
+#[test]
+fn sanctuary_and_saving_throw_both_reduce_spell_damage() {
+    for (protected, roll, expected_damage) in [
+        (false, 0, 100),
+        (false, 99, 50),
+        (true, 0, 50),
+        (true, 99, 25),
+    ] {
+        let mut world = TestWorld::new();
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.chars.get_mut(guard).set_level(2);
+        world
+            .chars
+            .get_mut(guard)
+            .set_save(crate::spells::SAVING_SPELL as usize, -100);
+        if protected {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                crate::spells::SPELL_SANCTUARY,
+                0,
+            );
+        }
+        let damage = crate::magic::with_saving_roll(roll, || {
+            crate::magic::mag_damage(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                10,
+                world.player,
+                guard,
+                crate::spells::SPELL_ENERGY_DRAIN,
+                crate::spells::SAVING_SPELL,
+            )
+        });
+        assert_eq!(
+            damage, expected_damage,
+            "protected={protected}, roll={roll}"
+        );
+        assert_eq!(
+            world.chars.get(guard).get_hit(),
+            1_000 - expected_damage as i16
+        );
+        assert_eq!(
+            world.chars.get(guard).aff_flagged(AffectFlags::SANCTUARY),
+            protected
+        );
+        assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    }
+}
+
+#[test]
+fn saving_equipped_character_preserves_combined_spell_and_weapon_bonuses() {
+    let mut world = TestWorld::new();
+    let (_temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    world.db.create_entry("Alice");
+    world.chars.get_mut(world.player).pfilepos = 0;
+    world.chars.get_mut(world.player).set_ac(100);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    world.objs.get_mut(world.key).set_in_room(NOWHERE);
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+    crate::spells::spell_enchant_weapon(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        20,
+        Some(world.player),
+        None,
+        Some(world.key),
+    );
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        world.key,
+        WEAR_WIELD,
+    );
+    for spell in [crate::spells::SPELL_INVISIBLE, crate::spells::SPELL_BLESS] {
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            spell,
+            0,
+        );
+    }
+    for _ in 0..2 {
+        save_char(
+            &mut world.game.descriptors,
+            &mut world.db,
+            &mut world.chars,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+        );
+        let player = world.chars.get(world.player);
+        assert_eq!(player.get_eq(WEAR_WIELD), Some(world.key));
+        assert_eq!(player.get_ac(), 60);
+        assert_eq!(player.get_hitroll(), 4);
+        assert_eq!(player.get_damroll(), 2);
+        assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+        assert_eq!(player.affected.len(), 3);
+    }
+    let mut record = CharFileU::default();
+    assert_eq!(world.db.load_char("alice", &mut record), Some(0));
+    let mut restored = CharData::default();
+    store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
+    assert_eq!(restored.get_eq(WEAR_WIELD), None);
+    assert_eq!(restored.get_ac(), 60);
+    assert_eq!(restored.get_hitroll(), 2);
+    assert_eq!(restored.get_damroll(), 0);
+    assert!(restored.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(restored.affected.len(), 3);
+}
+
+#[test]
+fn loaded_poison_prevents_offline_health_mana_and_movement_recovery() {
+    for poisoned in [false, true] {
+        let mut world = TestWorld::new();
+        let (_temp, file) = TempPlayerFile::new();
+        world.db.player_fl = Some(file);
+        world.db.create_entry("Alice");
+        {
+            let player = world.chars.get_mut(world.player);
+            player.pfilepos = 0;
+            player.real_abils.str = 14;
+            player.set_str(14);
+            player.set_max_hit(100);
+            player.set_hit(30);
+            player.set_max_move(100);
+            player.set_move(40);
+            player.set_max_mana(100);
+            player.set_mana(50);
+        }
+        if poisoned {
+            crate::magic::with_saving_roll(0, || {
+                crate::magic::mag_affects(
+                    &mut world.game,
+                    &mut world.chars,
+                    &mut world.db,
+                    &mut world.objs,
+                    10,
+                    world.player,
+                    world.player,
+                    crate::spells::SPELL_POISON,
+                    crate::spells::SAVING_SPELL,
+                );
+            });
+        }
+        save_char(
+            &mut world.game.descriptors,
+            &mut world.db,
+            &mut world.chars,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+        );
+        let mut record = CharFileU::default();
+        assert_eq!(world.db.load_char("alice", &mut record), Some(0));
+        record.last_logon = crate::util::time_now() - 3_601;
+        let mut restored = CharData::default();
+        store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
+        assert_eq!(restored.aff_flagged(AffectFlags::POISON), poisoned);
+        assert_eq!(restored.get_str(), if poisoned { 12 } else { 14 });
+        assert_eq!(restored.get_hit(), if poisoned { 30 } else { 100 });
+        assert_eq!(restored.get_move(), if poisoned { 40 } else { 100 });
+        assert_eq!(restored.get_mana(), if poisoned { 50 } else { 100 });
+    }
+}
+
+#[test]
+fn offline_recovery_handles_recent_old_and_future_login_times() {
+    let mut world = TestWorld::new();
+    let (_temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    world.db.create_entry("Alice");
+    {
+        let player = world.chars.get_mut(world.player);
+        player.pfilepos = 0;
+        player.set_max_hit(100);
+        player.set_hit(30);
+        player.set_max_move(100);
+        player.set_move(40);
+        player.set_max_mana(100);
+        player.set_mana(50);
+    }
+    save_char(
+        &mut world.game.descriptors,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+    );
+    let mut record = CharFileU::default();
+    assert_eq!(world.db.load_char("alice", &mut record), Some(0));
+    for (offset, recovers) in [(-3_500_i64, false), (-3_601, true), (3_600, false)] {
+        record.last_logon = (crate::util::time_now() as i64 + offset) as u64;
+        let mut restored = CharData::default();
+        store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
+        assert_eq!(
+            restored.get_hit(),
+            if recovers { 100 } else { 30 },
+            "offset={offset}"
+        );
+        assert_eq!(
+            restored.get_move(),
+            if recovers { 100 } else { 40 },
+            "offset={offset}"
+        );
+        assert_eq!(
+            restored.get_mana(),
+            if recovers { 100 } else { 50 },
+            "offset={offset}"
+        );
+    }
+}
+
+#[test]
+fn saving_over_effect_storage_limit_preserves_all_live_effects() {
+    for count in [crate::structs::MAX_AFFECT, crate::structs::MAX_AFFECT + 1] {
+        let mut world = TestWorld::new();
+        let (_temp, file) = TempPlayerFile::new();
+        world.db.player_fl = Some(file);
+        world.db.create_entry("Alice");
+        world.chars.get_mut(world.player).pfilepos = 0;
+        for index in 0..count {
+            crate::handler::affect_to_char(
+                &world.objs,
+                world.chars.get_mut(world.player),
+                AffectedType {
+                    _type: (index + 1) as i16,
+                    duration: 10,
+                    modifier: 1,
+                    location: ApplyType::Hitroll,
+                    bitvector: AffectFlags::empty(),
+                },
+            );
+        }
+        assert_eq!(world.chars.get(world.player).get_hitroll(), count as i8);
+        save_char(
+            &mut world.game.descriptors,
+            &mut world.db,
+            &mut world.chars,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+        );
+        assert_eq!(world.chars.get(world.player).affected.len(), count);
+        assert_eq!(world.chars.get(world.player).get_hitroll(), count as i8);
+        let mut record = CharFileU::default();
+        assert_eq!(world.db.load_char("alice", &mut record), Some(0));
+        let mut restored = CharData::default();
+        store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
+        assert_eq!(restored.affected.len(), crate::structs::MAX_AFFECT);
+        assert_eq!(restored.get_hitroll(), crate::structs::MAX_AFFECT as i8);
+    }
+}
+
+#[test]
+fn removing_duplicate_effects_one_at_a_time_preserves_the_remaining_effect() {
+    let mut world = TestWorld::new();
+    let effect = AffectedType {
+        _type: crate::spells::SPELL_INVISIBLE as i16,
+        duration: 10,
+        modifier: 2,
+        location: ApplyType::Hitroll,
+        bitvector: AffectFlags::INVISIBLE,
+    };
+    for _ in 0..2 {
+        crate::handler::affect_to_char(&world.objs, world.chars.get_mut(world.player), effect);
+    }
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_DETECT_INVIS,
+        0,
+    );
+    assert_eq!(world.chars.get(world.player).get_hitroll(), 4);
+    for (count, hitroll, invisible) in [(1, 2, true), (0, 0, false)] {
+        crate::handler::affect_remove(&world.objs, world.chars.get_mut(world.player), effect);
+        let player = world.chars.get(world.player);
+        assert_eq!(
+            player
+                .affected
+                .iter()
+                .filter(|af| af._type == crate::spells::SPELL_INVISIBLE as i16)
+                .count(),
+            count
+        );
+        assert_eq!(player.get_hitroll(), hitroll);
+        assert_eq!(player.aff_flagged(AffectFlags::INVISIBLE), invisible);
+        assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+    }
+}
+
+#[test]
+fn invisibility_from_equipment_and_spell_persists_until_both_are_removed() {
+    for spell_first in [false, true] {
+        let mut world = TestWorld::new();
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        world.objs.get_mut(world.key).set_in_room(NOWHERE);
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+        world
+            .objs
+            .get_mut(world.key)
+            .set_obj_affect(AffectFlags::INVISIBLE);
+        crate::handler::equip_char(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            world.player,
+            world.key,
+            WEAR_WIELD,
+        );
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::INVISIBLE));
+        for spell in [
+            crate::spells::SPELL_INVISIBLE,
+            crate::spells::SPELL_DETECT_INVIS,
+        ] {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                spell,
+                0,
+            );
+        }
+        if spell_first {
+            crate::handler::affect_from_char(
+                &mut world.objs,
+                world.chars.get_mut(world.player),
+                crate::spells::SPELL_INVISIBLE as i16,
+            );
+        } else {
+            assert_eq!(
+                world
+                    .db
+                    .unequip_char(&mut world.chars, &mut world.objs, world.player, WEAR_WIELD),
+                Some(world.key)
+            );
+        }
+        assert!(
+            world
+                .chars
+                .get(world.player)
+                .aff_flagged(AffectFlags::INVISIBLE),
+            "spell_first={spell_first}"
+        );
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+        if spell_first {
+            assert_eq!(
+                world
+                    .db
+                    .unequip_char(&mut world.chars, &mut world.objs, world.player, WEAR_WIELD),
+                Some(world.key)
+            );
+        } else {
+            crate::handler::affect_from_char(
+                &mut world.objs,
+                world.chars.get_mut(world.player),
+                crate::spells::SPELL_INVISIBLE as i16,
+            );
+        }
+        let player = world.chars.get(world.player);
+        assert!(!player.aff_flagged(AffectFlags::INVISIBLE));
+        assert!(player.aff_flagged(AffectFlags::DETECT_INVIS));
+        assert_eq!(player.affected.len(), 1);
+    }
+}
+
+#[test]
+fn shared_equipment_effect_survives_removing_either_item() {
+    for first_slot in [crate::structs::WEAR_FINGER_R, crate::structs::WEAR_FINGER_L] {
+        let mut world = TestWorld::new();
+        let mut rings = Vec::new();
+        for (slot, bonus) in [
+            (crate::structs::WEAR_FINGER_R, 2),
+            (crate::structs::WEAR_FINGER_L, 3),
+        ] {
+            let mut ring = ObjData::default();
+            ring.set_in_room(NOWHERE);
+            ring.set_obj_type(ItemType::Armor);
+            ring.set_obj_affect(AffectFlags::DETECT_INVIS);
+            ring.affected[0].location = ApplyType::Hitroll;
+            ring.affected[0].modifier = bonus;
+            let ring = world.objs.push(ring);
+            crate::handler::equip_char(
+                &mut world.game.descriptors,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                world.player,
+                ring,
+                slot,
+            );
+            rings.push((slot, ring, bonus));
+        }
+        assert_eq!(world.chars.get(world.player).get_hitroll(), 5);
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+        crate::magic::mag_affects(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            world.player,
+            world.player,
+            crate::spells::SPELL_SANCTUARY,
+            0,
+        );
+        let (slot, ring, bonus) = rings.iter().copied().find(|r| r.0 == first_slot).unwrap();
+        assert_eq!(
+            world
+                .db
+                .unequip_char(&mut world.chars, &mut world.objs, world.player, slot),
+            Some(ring)
+        );
+        assert_eq!(world.chars.get(world.player).get_hitroll(), 5 - bonus);
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::SANCTUARY));
+        let (slot, ring, _) = rings.iter().copied().find(|r| r.0 != first_slot).unwrap();
+        assert_eq!(
+            world
+                .db
+                .unequip_char(&mut world.chars, &mut world.objs, world.player, slot),
+            Some(ring)
+        );
+        assert_eq!(world.chars.get(world.player).get_hitroll(), 0);
+        assert!(!world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+        assert!(world
+            .chars
+            .get(world.player)
+            .aff_flagged(AffectFlags::SANCTUARY));
+    }
+}
+
+#[test]
+fn saving_preserves_overlapping_equipment_and_spell_invisibility() {
+    let mut world = TestWorld::new();
+    let (_temp, file) = TempPlayerFile::new();
+    world.db.player_fl = Some(file);
+    world.db.create_entry("Alice");
+    world.chars.get_mut(world.player).pfilepos = 0;
+    world.chars.get_mut(world.player).set_ac(100);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    world.objs.get_mut(world.key).set_in_room(NOWHERE);
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+    world
+        .objs
+        .get_mut(world.key)
+        .set_obj_affect(AffectFlags::INVISIBLE);
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        world.key,
+        WEAR_WIELD,
+    );
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_INVISIBLE,
+        0,
+    );
+    for _ in 0..2 {
+        save_char(
+            &mut world.game.descriptors,
+            &mut world.db,
+            &mut world.chars,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+        );
+        let player = world.chars.get(world.player);
+        assert_eq!(player.get_eq(WEAR_WIELD), Some(world.key));
+        assert!(player.aff_flagged(AffectFlags::INVISIBLE));
+        assert_eq!(player.get_ac(), 60);
+        assert_eq!(player.affected.len(), 1);
+    }
+    let mut record = CharFileU::default();
+    assert_eq!(world.db.load_char("alice", &mut record), Some(0));
+    let mut restored = CharData::default();
+    store_to_char(&mut world.texts, &world.objs, &record, &mut restored);
+    assert!(restored.aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(restored.get_ac(), 60);
+    assert_eq!(restored.affected.len(), 1);
+    crate::handler::affect_from_char(
+        &mut world.objs,
+        world.chars.get_mut(world.player),
+        crate::spells::SPELL_INVISIBLE as i16,
+    );
+    assert!(world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::INVISIBLE));
+    assert_eq!(world.chars.get(world.player).get_ac(), 100);
+    world
+        .db
+        .unequip_char(&mut world.chars, &mut world.objs, world.player, WEAR_WIELD);
+    assert!(!world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::INVISIBLE));
+}
+
+#[test]
+fn identify_reports_statistics_for_players_and_npcs() {
+    for npc in [false, true] {
+        let mut world = TestWorld::new();
+        let target = if npc {
+            setup_mobile_for_activity(&mut world, 0)
+        } else {
+            add_player(&mut world, "Bob", 0).0
+        };
+        {
+            let victim = world.chars.get_mut(target);
+            victim.set_height(160);
+            victim.set_weight(70);
+            victim.set_level(10);
+            victim.set_hit(42);
+            victim.set_mana(30);
+            victim.set_str(15);
+        }
+        crate::spells::spell_identify(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            10,
+            Some(world.player),
+            Some(target),
+            None,
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        let expected_name = if npc { "Name: a guard" } else { "Name: Bob" };
+        for expected in [
+            expected_name,
+            "Height 160 cm, Weight 70 pounds",
+            "Level: 10, Hits: 42, Mana: 30",
+            "AC:",
+            "Hitroll:",
+            "Damroll:",
+            "Str: 15/",
+        ] {
+            assert!(
+                output.contains(expected),
+                "npc={npc}, missing {expected:?}: {output:?}"
+            );
+        }
+        assert_eq!(output.contains(" years, "), !npc, "{output:?}");
+    }
+}
+
+#[test]
+fn casting_detect_poison_on_an_object_reports_poison_and_costs_mana() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    crate::spell_parser::spell_level(
+        &mut world.db,
+        crate::spells::SPELL_DETECT_POISON,
+        Class::Cleric,
+        3,
+    );
+    {
+        let caster = world.chars.get_mut(world.player);
+        caster.set_class(Class::Cleric);
+        caster.set_level(10);
+        caster.set_mana(100);
+        caster.set_skill(crate::spells::SPELL_DETECT_POISON, 101);
+    }
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+    world.objs.get_mut(world.key).set_obj_val(3, 1);
+    let output = world.command("cast 'detect poison' key");
+    assert!(output.contains("has been contaminated"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_mana(), 92);
+    assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+    assert!(world.db.world[0].contents.contains(&world.key));
+}
+
+#[test]
+fn casting_rejections_preserve_mana_and_leave_target_unchanged() {
+    for (case, expected_message) in [
+        ("low_level", "You do not know that spell!"),
+        ("unfamiliar", "You are unfamiliar with that spell."),
+        ("missing_target", "Cannot find the target of your spell!"),
+        ("low_mana", "You haven't the energy to cast that spell!"),
+        ("no_magic", "Your magic fizzles out and dies."),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        crate::spell_parser::spell_level(
+            &mut world.db,
+            crate::spells::SPELL_DETECT_POISON,
+            Class::Cleric,
+            3,
+        );
+        let initial_mana = if case == "low_mana" { 7 } else { 100 };
+        {
+            let caster = world.chars.get_mut(world.player);
+            caster.set_class(Class::Cleric);
+            caster.set_level(if case == "low_level" { 2 } else { 10 });
+            caster.set_mana(initial_mana);
+            caster.set_skill(
+                crate::spells::SPELL_DETECT_POISON,
+                if case == "unfamiliar" { 0 } else { 101 },
+            );
+        }
+        if case == "no_magic" {
+            world.db.world[0].room_flags.insert(RoomFlags::NOMAGIC);
+        }
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        let output = world.command(if case == "missing_target" {
+            "cast 'detect poison' helmet"
+        } else {
+            "cast 'detect poison' key"
+        });
+        assert!(output.contains(expected_message), "{case}: {output:?}");
+        assert!(
+            !output.contains("has been contaminated"),
+            "{case}: {output:?}"
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_mana(),
+            initial_mana,
+            "{case}"
+        );
+        assert_eq!(world.chars.get(world.player).get_wait_state(), 0, "{case}");
+        assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+        assert!(world.db.world[0].contents.contains(&world.key));
+    }
+}
+
+#[test]
+fn cast_concentration_failure_costs_half_mana_and_does_not_apply_spell() {
+    for (roll, succeeds, expected_mana) in [(100, true, 92), (101, false, 96)] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        crate::spell_parser::spell_level(
+            &mut world.db,
+            crate::spells::SPELL_DETECT_POISON,
+            Class::Cleric,
+            3,
+        );
+        {
+            let caster = world.chars.get_mut(world.player);
+            caster.set_class(Class::Cleric);
+            caster.set_level(10);
+            caster.set_mana(100);
+            caster.set_skill(crate::spells::SPELL_DETECT_POISON, 100);
+        }
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        let output =
+            crate::spell_parser::with_cast_roll(roll, || world.command("cast 'detect poison' key"));
+        assert_eq!(
+            output.contains("has been contaminated"),
+            succeeds,
+            "{output:?}"
+        );
+        assert_eq!(
+            output.contains("You lost your concentration!"),
+            !succeeds,
+            "{output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_mana(), expected_mana);
+        assert_eq!(
+            world.chars.get(world.player).get_wait_state(),
+            crate::structs::PULSE_VIOLENCE as i32
+        );
+        assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+    }
+}
+
+#[test]
+fn charmed_caster_cannot_cast_on_master_but_can_buff_another_character() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let (master, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(master).set_max_hit(100);
+    world.chars.get_mut(master).set_hit(100);
+    let (other, _) = add_player(&mut world, "Carol", 0);
+    crate::util::add_follower(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        world.player,
+        master,
+    );
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::CHARM);
+    for spell in [
+        crate::spells::SPELL_MAGIC_MISSILE,
+        crate::spells::SPELL_ARMOR,
+    ] {
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        let result = crate::spell_parser::cast_spell(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            Some(master),
+            None,
+            spell,
+        );
+        assert_eq!(result, 0);
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert!(
+            output.contains("afraid you might hurt your master"),
+            "{output:?}"
+        );
+        assert_eq!(world.chars.get(master).get_hit(), 100);
+        assert_eq!(world.chars.get(master).get_ac(), 0);
+        assert!(world.chars.get(master).affected.is_empty());
+        assert_eq!(world.chars.get(world.player).master, Some(master));
+        assert!(world.db.combat_list.is_empty());
+    }
+    let result = crate::spell_parser::cast_spell(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        Some(other),
+        None,
+        crate::spells::SPELL_ARMOR,
+    );
+    assert_eq!(result, 1);
+    assert_eq!(world.chars.get(other).get_ac(), -20);
+    assert_eq!(world.chars.get(other).affected.len(), 1);
+    assert_eq!(world.chars.get(world.player).master, Some(master));
+}
+
+#[test]
+fn cast_spell_enforces_self_only_and_not_self_targets() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    for (spell, target, expected) in [
+        (
+            crate::spells::SPELL_DETECT_INVIS,
+            Some(guard),
+            "You can only cast this spell upon yourself!",
+        ),
+        (
+            crate::spells::SPELL_DETECT_INVIS,
+            None,
+            "You can only cast this spell upon yourself!",
+        ),
+        (
+            crate::spells::SPELL_BLINDNESS,
+            Some(world.player),
+            "You cannot cast this spell upon yourself!",
+        ),
+    ] {
+        world
+            .game
+            .descriptors
+            .get_mut(world.descriptor)
+            .output
+            .clear();
+        let result = crate::spell_parser::cast_spell(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            target,
+            None,
+            spell,
+        );
+        let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+        assert_eq!(result, 0);
+        assert!(output.contains(expected), "{output:?}");
+        assert!(world.chars.get(world.player).affected.is_empty());
+        assert!(world.chars.get(guard).affected.is_empty());
+        assert!(world.db.combat_list.is_empty());
+    }
+    let result = crate::spell_parser::cast_spell(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        Some(world.player),
+        None,
+        crate::spells::SPELL_DETECT_INVIS,
+    );
+    assert_eq!(result, 1);
+    assert!(world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::DETECT_INVIS));
+    world
+        .chars
+        .get_mut(guard)
+        .set_save(crate::spells::SAVING_SPELL as usize, -100);
+    let result = crate::magic::with_saving_roll(99, || {
+        crate::spell_parser::cast_spell(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            Some(guard),
+            None,
+            crate::spells::SPELL_BLINDNESS,
+        )
+    });
+    assert_eq!(result, 1);
+    assert!(!world.chars.get(guard).aff_flagged(AffectFlags::BLIND));
+}
+
+#[test]
+fn group_armor_command_requires_group_before_spending_mana() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    crate::spell_parser::spell_level(
+        &mut world.db,
+        crate::spells::SPELL_GROUP_ARMOR,
+        Class::Cleric,
+        9,
+    );
+    {
+        let caster = world.chars.get_mut(world.player);
+        caster.set_class(Class::Cleric);
+        caster.set_level(10);
+        caster.set_mana(100);
+        caster.set_skill(crate::spells::SPELL_GROUP_ARMOR, 100);
+    }
+    let (follower, _) = add_player(&mut world, "Bob", 0);
+    crate::util::add_follower(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        follower,
+        world.player,
+    );
+    world
+        .chars
+        .get_mut(follower)
+        .set_aff_flags_bits(AffectFlags::GROUP);
+    let output = crate::spell_parser::with_cast_roll(0, || world.command("cast 'group armor'"));
+    assert!(
+        output.contains("can't cast this spell if you're not in a group"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_mana(), 100);
+    assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+    assert!(world.chars.get(world.player).affected.is_empty());
+    assert!(world.chars.get(follower).affected.is_empty());
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::GROUP);
+    crate::spell_parser::with_cast_roll(0, || world.command("cast 'group armor'"));
+    assert_eq!(world.chars.get(world.player).get_mana(), 52);
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+    for id in [world.player, follower] {
+        assert_eq!(world.chars.get(id).get_ac(), -20);
+        assert_eq!(world.chars.get(id).affected.len(), 1);
+    }
+}
+
+#[test]
+fn cast_command_validates_quoted_names_and_accepts_word_abbreviations() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    crate::spell_parser::spell_level(
+        &mut world.db,
+        crate::spells::SPELL_DETECT_POISON,
+        Class::Cleric,
+        3,
+    );
+    {
+        let caster = world.chars.get_mut(world.player);
+        caster.set_class(Class::Cleric);
+        caster.set_level(10);
+        caster.set_mana(100);
+        caster.set_skill(crate::spells::SPELL_DETECT_POISON, 100);
+    }
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+    world.objs.get_mut(world.key).set_obj_val(3, 1);
+    for (command, expected) in [
+        ("cast detect poison key", "Cast what where?"),
+        ("cast 'detect poison key", "Spell names must be enclosed"),
+        ("cast 'no such spell' key", "Cast what?!?"),
+        (
+            "cast 'detect poison' helmet",
+            "Cannot find the target of your spell!",
+        ),
+    ] {
+        let output = world.command(command);
+        assert!(output.contains(expected), "{command}: {output:?}");
+        assert_eq!(world.chars.get(world.player).get_mana(), 100);
+        assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+        assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+    }
+    let output = crate::spell_parser::with_cast_roll(0, || world.command("cast 'det pois' key"));
+    assert!(output.contains("has been contaminated"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_mana(), 92);
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+}
+
+#[test]
+fn spell_lookup_handles_blank_unicode_and_multiword_abbreviations() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    for input in ["", "   ", "éclair", "det pois extra", "det xyz"] {
+        assert_eq!(
+            crate::spell_parser::find_skill_num(&world.db, input),
+            None,
+            "{input:?}"
+        );
+    }
+    for input in ["detect poison", "det pois", "DET POIS", "  det   pois  "] {
+        assert_eq!(
+            crate::spell_parser::find_skill_num(&world.db, input),
+            Some(crate::spells::SPELL_DETECT_POISON),
+            "{input:?}"
+        );
+    }
+    assert_eq!(
+        crate::spell_parser::find_skill_num(&world.db, "det"),
+        Some(crate::spells::SPELL_DETECT_ALIGN)
+    );
+}
+
+#[test]
+fn spell_incantation_depends_on_listener_class_and_addresses_target_once() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    world.chars.get_mut(world.player).set_class(Class::Cleric);
+    let (target, target_desc) = add_player(&mut world, "Bob", 0);
+    let (same_class, same_desc) = add_player(&mut world, "Carol", 0);
+    let (other_class, other_desc) = add_player(&mut world, "Dana", 0);
+    world.chars.get_mut(target).set_class(Class::MagicUser);
+    world.chars.get_mut(same_class).set_class(Class::Cleric);
+    world.chars.get_mut(other_class).set_class(Class::MagicUser);
+    let result = crate::spell_parser::cast_spell(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.texts,
+        &mut world.objs,
+        world.player,
+        Some(target),
+        None,
+        crate::spells::SPELL_ARMOR,
+    );
+    assert_eq!(result, 1);
+    let same = String::from_utf8_lossy(&world.game.descriptors.get(same_desc).output);
+    let other = String::from_utf8_lossy(&world.game.descriptors.get(other_desc).output);
+    let target_output = String::from_utf8_lossy(&world.game.descriptors.get(target_desc).output);
+    assert!(
+        same.contains("Alice stares at Bob and utters the words, 'armor'."),
+        "{same:?}"
+    );
+    assert!(
+        other.contains("Alice stares at Bob and utters the words, 'abrazak'."),
+        "{other:?}"
+    );
+    assert!(
+        target_output.contains("Alice stares at you and utters the words, 'abrazak'."),
+        "{target_output:?}"
+    );
+    assert_eq!(
+        target_output.matches("utters the words").count(),
+        1,
+        "{target_output:?}"
+    );
+}
+
+#[test]
+fn spell_incantations_address_self_and_objects_and_skip_sleeping_listeners() {
+    for self_target in [false, true] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        world.chars.get_mut(world.player).set_class(Class::Cleric);
+        let (same, same_desc) = add_player(&mut world, "Bob", 0);
+        let (different, different_desc) = add_player(&mut world, "Carol", 0);
+        let (sleeping, sleeping_desc) = add_player(&mut world, "Dana", 0);
+        let (_, distant_desc) = add_player(&mut world, "Eve", 1);
+        world.chars.get_mut(same).set_class(Class::Cleric);
+        world.chars.get_mut(different).set_class(Class::MagicUser);
+        world.chars.get_mut(sleeping).set_pos(Position::Sleeping);
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        let (spell, target, obj) = if self_target {
+            (crate::spells::SPELL_ARMOR, Some(world.player), None)
+        } else {
+            (crate::spells::SPELL_DETECT_POISON, None, Some(world.key))
+        };
+        let result = crate::spell_parser::cast_spell(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            target,
+            obj,
+            spell,
+        );
+        assert_eq!(result, 1);
+        let same_output = String::from_utf8_lossy(&world.game.descriptors.get(same_desc).output);
+        let different_output =
+            String::from_utf8_lossy(&world.game.descriptors.get(different_desc).output);
+        let action = if self_target {
+            "closes its eyes"
+        } else {
+            "stares at a brass key"
+        };
+        let (plain, encoded) = if self_target {
+            ("armor", "abrazak")
+        } else {
+            ("detect poison", "oculoinfra sausabru")
+        };
+        assert!(
+            same_output.contains(action) && same_output.contains(&format!("'{plain}'")),
+            "{same_output:?}"
+        );
+        assert!(
+            different_output.contains(action) && different_output.contains(&format!("'{encoded}'")),
+            "{different_output:?}"
+        );
+        assert!(world.game.descriptors.get(sleeping_desc).output.is_empty());
+        assert!(world.game.descriptors.get(distant_desc).output.is_empty());
+    }
+}
+
+#[test]
+fn casting_mana_cost_scales_with_level_and_has_a_minimum() {
+    for (level, initial_mana, expected_mana, allowed) in [
+        (3, 15, 0, true),
+        (3, 14, 14, false),
+        (10, 100, 92, true),
+        (13, 100, 95, true),
+        (30, 100, 95, true),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        crate::spell_parser::spell_level(
+            &mut world.db,
+            crate::spells::SPELL_DETECT_POISON,
+            Class::Cleric,
+            3,
+        );
+        {
+            let caster = world.chars.get_mut(world.player);
+            caster.set_class(Class::Cleric);
+            caster.set_level(level);
+            caster.set_mana(initial_mana);
+            caster.set_skill(crate::spells::SPELL_DETECT_POISON, 100);
+        }
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        let output = if allowed {
+            crate::spell_parser::with_cast_roll(0, || world.command("cast 'detect poison' key"))
+        } else {
+            world.command("cast 'detect poison' key")
+        };
+        assert_eq!(
+            output.contains("has been contaminated"),
+            allowed,
+            "level={level}: {output:?}"
+        );
+        assert_eq!(
+            output.contains("haven't the energy"),
+            !allowed,
+            "level={level}: {output:?}"
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_mana(),
+            expected_mana,
+            "level={level}"
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_wait_state(),
+            if allowed {
+                crate::structs::PULSE_VIOLENCE as i32
+            } else {
+                0
+            }
+        );
+    }
+}
+
+#[test]
+fn failed_violent_cast_costs_half_mana_and_provokes_npc_retaliation() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    crate::spell_parser::spell_level(
+        &mut world.db,
+        crate::spells::SPELL_MAGIC_MISSILE,
+        Class::MagicUser,
+        1,
+    );
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    {
+        let caster = world.chars.get_mut(world.player);
+        caster.set_class(Class::MagicUser);
+        caster.set_level(1);
+        caster.set_max_hit(1_000);
+        caster.set_hit(1_000);
+        caster.set_mana(100);
+        caster.set_skill(crate::spells::SPELL_MAGIC_MISSILE, 100);
+    }
+    let output =
+        crate::spell_parser::with_cast_roll(101, || world.command("cast 'magic missile' guard"));
+    assert!(
+        output.contains("You lost your concentration!"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_mana(), 88);
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+    assert_eq!(world.chars.get(guard).get_hit(), 1_000);
+    assert_eq!(world.chars.get(guard).fighting_id(), Some(world.player));
+    assert_eq!(world.chars.get(world.player).fighting_id(), Some(guard));
+    assert!((0..=1_000).contains(&world.chars.get(world.player).get_hit()));
+}
+
+#[test]
+fn casting_on_invisible_objects_requires_detect_invisibility() {
+    for carried in [false, true] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        crate::spell_parser::spell_level(
+            &mut world.db,
+            crate::spells::SPELL_DETECT_POISON,
+            Class::Cleric,
+            3,
+        );
+        {
+            let caster = world.chars.get_mut(world.player);
+            caster.set_class(Class::Cleric);
+            caster.set_level(10);
+            caster.set_mana(100);
+            caster.set_skill(crate::spells::SPELL_DETECT_POISON, 100);
+        }
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        world
+            .objs
+            .get_mut(world.key)
+            .set_obj_extra_bit(ExtraFlags::INVISIBLE);
+        if carried {
+            world.db.obj_from_room(world.objs.get_mut(world.key));
+            world.objs.get_mut(world.key).set_in_room(NOWHERE);
+            crate::handler::obj_to_char(
+                world.objs.get_mut(world.key),
+                world.chars.get_mut(world.player),
+            );
+        }
+        let output = world.command("cast 'detect poison' key");
+        assert!(
+            output.contains("Cannot find the target of your spell!"),
+            "carried={carried}: {output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_mana(), 100);
+        assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+        world
+            .chars
+            .get_mut(world.player)
+            .set_aff_flags_bits(AffectFlags::DETECT_INVIS);
+        let output =
+            crate::spell_parser::with_cast_roll(0, || world.command("cast 'detect poison' key"));
+        assert!(
+            output.contains("has been contaminated"),
+            "carried={carried}: {output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_mana(), 92);
+        assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+    }
+}
+
+#[test]
+fn casting_prefers_visible_inventory_objects_before_room_objects() {
+    for inventory_invisible in [false, true] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        crate::spell_parser::spell_level(
+            &mut world.db,
+            crate::spells::SPELL_DETECT_POISON,
+            Class::Cleric,
+            3,
+        );
+        {
+            let caster = world.chars.get_mut(world.player);
+            caster.set_class(Class::Cleric);
+            caster.set_level(10);
+            caster.set_mana(100);
+            caster.set_skill(crate::spells::SPELL_DETECT_POISON, 100);
+        }
+        world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+        world.objs.get_mut(world.key).set_obj_val(3, 1);
+        let mut carried = ObjData {
+            item_number: -1,
+            name: Rc::from("brass key"),
+            short_description: Rc::from("a carried key"),
+            ..ObjData::default()
+        };
+        carried.set_in_room(NOWHERE);
+        carried.set_obj_type(ItemType::Food);
+        carried.set_obj_val(3, 0);
+        if inventory_invisible {
+            carried.set_obj_extra_bit(ExtraFlags::INVISIBLE);
+        }
+        let carried = world.objs.push(carried);
+        crate::handler::obj_to_char(
+            world.objs.get_mut(carried),
+            world.chars.get_mut(world.player),
+        );
+        let output =
+            crate::spell_parser::with_cast_roll(0, || world.command("cast 'detect poison' key"));
+        if inventory_invisible {
+            assert!(output.contains("has been contaminated"), "{output:?}");
+        } else {
+            assert!(output.contains("safe for consumption"), "{output:?}");
+        }
+        assert_eq!(world.chars.get(world.player).get_mana(), 92);
+        assert_eq!(world.objs.get(carried).get_obj_val(3), 0);
+        assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+        assert_eq!(world.objs.get(carried).carried_by, Some(world.player));
+        assert!(world.db.world[0].contents.contains(&world.key));
+    }
+}
+
+#[test]
+fn potion_stops_at_empty_spell_slot_and_is_consumed() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    let action = world.texts.add_text(String::new());
+    let potion = world.objs.get_mut(world.key);
+    potion.set_in_room(NOWHERE);
+    potion.set_obj_type(ItemType::Potion);
+    potion.action_description = action;
+    potion.set_obj_val(0, 10);
+    potion.set_obj_val(1, crate::spells::SPELL_ARMOR);
+    potion.set_obj_val(2, 0);
+    potion.set_obj_val(3, crate::spells::SPELL_DETECT_INVIS);
+    world.db.object_list.push(world.key);
+    crate::handler::obj_to_char(
+        world.objs.get_mut(world.key),
+        world.chars.get_mut(world.player),
+    );
+
+    let output = world.command("quaff key");
+    let player = world.chars.get(world.player);
+    assert!(output.contains("quaff"), "{output:?}");
+    assert_eq!(player.get_ac(), -20);
+    assert_eq!(player.affected.len(), 1);
+    assert!(!player.aff_flagged(AffectFlags::DETECT_INVIS));
+    assert!(!player.carrying.contains(&world.key));
+    assert!(!world.db.object_list.contains(&world.key));
+    assert_eq!(
+        player.get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+}
+
+#[test]
+fn potions_and_scrolls_apply_all_three_spell_slots_and_are_consumed() {
+    for (item_type, command) in [
+        (ItemType::Potion, "quaff key"),
+        (ItemType::Scroll, "recite key"),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        let empty_action = world.texts.add_text(String::new());
+        {
+            let item = world.objs.get_mut(world.key);
+            item.set_in_room(NOWHERE);
+            item.set_obj_type(item_type);
+            item.action_description = empty_action;
+            item.set_obj_val(0, 10);
+            item.set_obj_val(1, crate::spells::SPELL_ARMOR);
+            item.set_obj_val(2, crate::spells::SPELL_BLESS);
+            item.set_obj_val(3, crate::spells::SPELL_DETECT_INVIS);
+        }
+        world.db.object_list.push(world.key);
+        crate::handler::obj_to_char(
+            world.objs.get_mut(world.key),
+            world.chars.get_mut(world.player),
+        );
+        let output = world.command(command);
+        let player = world.chars.get(world.player);
+        assert_eq!(player.get_ac(), -20, "{command}: {output:?}");
+        assert_eq!(player.get_hitroll(), 2, "{command}: {output:?}");
+        assert!(
+            player.aff_flagged(AffectFlags::DETECT_INVIS),
+            "{command}: {output:?}"
+        );
+        assert_eq!(player.affected.len(), 4);
+        assert!(!player.carrying.contains(&world.key));
+        assert!(!world.db.object_list.contains(&world.key));
+        assert_eq!(
+            player.get_wait_state(),
+            crate::structs::PULSE_VIOLENCE as i32
+        );
+    }
+}
+
+#[test]
+fn staff_area_spell_uses_its_spell_slot_once_per_room_occupant() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    for name in ["Bob", "Carol", "Dana", "Eve"] {
+        add_player(&mut world, name, 0);
+    }
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    let empty_action = world.texts.add_text(String::new());
+    {
+        let staff = world.objs.get_mut(world.key);
+        staff.set_in_room(NOWHERE);
+        staff.set_obj_type(ItemType::Staff);
+        staff.action_description = empty_action;
+        staff.set_obj_val(0, 10);
+        staff.set_obj_val(1, 3);
+        staff.set_obj_val(2, 2);
+        staff.set_obj_val(3, crate::spells::SPELL_EARTHQUAKE);
+    }
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        world.key,
+        WEAR_HOLD,
+    );
+    let output = world.command("use key");
+    assert_eq!(
+        output
+            .matches("You gesture and the earth begins to shake all around you!")
+            .count(),
+        6,
+        "{output:?}"
+    );
+    assert!((844..=964).contains(&world.chars.get(guard).get_hit()));
+    assert_eq!(world.objs.get(world.key).get_obj_val(2), 1);
+    assert_eq!(
+        world.chars.get(world.player).get_eq(WEAR_HOLD),
+        Some(world.key)
+    );
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+}
+
+#[test]
+fn armor_staff_affects_other_room_occupants_once_and_stops_when_empty() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    let (nearby, _) = add_player(&mut world, "Bob", 0);
+    let (distant, _) = add_player(&mut world, "Carol", 1);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    let empty_action = world.texts.add_text(String::new());
+    {
+        let staff = world.objs.get_mut(world.key);
+        staff.set_in_room(NOWHERE);
+        staff.set_obj_type(ItemType::Staff);
+        staff.action_description = empty_action;
+        staff.set_obj_val(0, 10);
+        staff.set_obj_val(1, 1);
+        staff.set_obj_val(2, 1);
+        staff.set_obj_val(3, crate::spells::SPELL_ARMOR);
+    }
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        world.key,
+        WEAR_HOLD,
+    );
+    let output = world.command("use key");
+    assert!(output.contains("tap a brass key"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).get_obj_val(2), 0);
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+    for id in [guard, nearby] {
+        assert_eq!(world.chars.get(id).get_ac(), -20);
+        assert_eq!(world.chars.get(id).affected.len(), 1);
+        let duration = world.chars.get(id).affected[0].duration;
+        assert_eq!(duration, 24);
+    }
+    for id in [world.player, distant] {
+        assert_eq!(world.chars.get(id).get_ac(), 0);
+        assert!(world.chars.get(id).affected.is_empty());
+    }
+    world.chars.get_mut(world.player).set_wait_state(0);
+    let output = world.command("use key");
+    assert!(output.contains("It seems powerless."), "{output:?}");
+    assert_eq!(world.objs.get(world.key).get_obj_val(2), 0);
+    assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+    for id in [guard, nearby] {
+        assert_eq!(world.chars.get(id).affected.len(), 1);
+        let duration = world.chars.get(id).affected[0].duration;
+        assert_eq!(duration, 24);
+    }
+}
+
+#[test]
+fn area_wand_casts_without_a_target_and_spends_one_charge() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    let (bystander, _) = add_player(&mut world, "Bob", 0);
+    world.chars.get_mut(bystander).set_max_hit(100);
+    world.chars.get_mut(bystander).set_hit(100);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    let action = world.texts.add_text(String::new());
+    let wand = world.objs.get_mut(world.key);
+    wand.set_in_room(NOWHERE);
+    wand.set_obj_type(ItemType::Wand);
+    wand.action_description = action;
+    wand.set_obj_val(0, 10);
+    wand.set_obj_val(2, 1);
+    wand.set_obj_val(3, crate::spells::SPELL_EARTHQUAKE);
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        world.key,
+        WEAR_HOLD,
+    );
+    let output = crate::magic::with_saving_roll(0, || world.command("use key"));
+    assert!(
+        output.contains("point") && output.contains("outward"),
+        "{output:?}"
+    );
+    assert!((974..=988).contains(&world.chars.get(guard).get_hit()));
+    assert_eq!(world.chars.get(bystander).get_hit(), 100);
+    assert_eq!(world.objs.get(world.key).get_obj_val(2), 0);
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+    world.chars.get_mut(world.player).set_wait_state(0);
+    let hit = world.chars.get(guard).get_hit();
+    let output = world.command("use key");
+    assert!(output.contains("It seems powerless."), "{output:?}");
+    assert_eq!(world.chars.get(guard).get_hit(), hit);
+    assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+}
+
+#[test]
+fn wand_targets_objects_and_consumes_only_successful_charges() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+    world.objs.get_mut(world.key).set_obj_val(3, 1);
+    let mut wand = ObjData {
+        item_number: -1,
+        name: Rc::from("wand"),
+        short_description: Rc::from("a wand"),
+        ..ObjData::default()
+    };
+    wand.set_in_room(NOWHERE);
+    wand.set_obj_type(ItemType::Wand);
+    wand.action_description = world.texts.add_text(String::new());
+    wand.set_obj_val(0, 10);
+    wand.set_obj_val(1, 1);
+    wand.set_obj_val(2, 1);
+    wand.set_obj_val(3, crate::spells::SPELL_DETECT_POISON);
+    let wand = world.objs.push(wand);
+    crate::handler::equip_char(
+        &mut world.game.descriptors,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        world.player,
+        wand,
+        WEAR_HOLD,
+    );
+    let output = world.command("use wand helmet");
+    assert!(output.contains("At what should"), "{output:?}");
+    assert_eq!(world.objs.get(wand).get_obj_val(2), 1);
+    assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+    let output = world.command("use wand key");
+    assert!(output.contains("has been contaminated"), "{output:?}");
+    assert_eq!(world.objs.get(wand).get_obj_val(2), 0);
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+    assert_eq!(world.objs.get(world.key).get_obj_val(3), 1);
+    world.chars.get_mut(world.player).set_wait_state(0);
+    let output = world.command("use wand key");
+    assert!(output.contains("It seems powerless."), "{output:?}");
+    assert!(!output.contains("has been contaminated"));
+    assert_eq!(world.objs.get(wand).get_obj_val(2), 0);
+    assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+    assert_eq!(world.chars.get(world.player).get_eq(WEAR_HOLD), Some(wand));
+}
+
+#[test]
+fn wand_targets_characters_and_uses_configured_or_default_level() {
+    for (level, self_target) in [(0, true), (0, false), (7, true), (7, false)] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        let (other, _) = add_player(&mut world, "Bob", 0);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        let empty_action = world.texts.add_text(String::new());
+        {
+            let wand = world.objs.get_mut(world.key);
+            wand.set_in_room(NOWHERE);
+            wand.set_obj_type(ItemType::Wand);
+            wand.action_description = empty_action;
+            wand.set_obj_val(0, level);
+            wand.set_obj_val(1, 1);
+            wand.set_obj_val(2, 1);
+            wand.set_obj_val(3, crate::spells::SPELL_DETECT_INVIS);
+        }
+        crate::handler::equip_char(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            world.player,
+            world.key,
+            WEAR_HOLD,
+        );
+        let output = world.command(if self_target {
+            "use key self"
+        } else {
+            "use key Bob"
+        });
+        let expected_message = if self_target {
+            "point a brass key at yourself"
+        } else {
+            "point a brass key at Bob"
+        };
+        assert!(output.contains(expected_message), "{output:?}");
+        let target = if self_target { world.player } else { other };
+        let untouched = if self_target { other } else { world.player };
+        assert!(world
+            .chars
+            .get(target)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+        assert_eq!(world.chars.get(target).affected.len(), 1);
+        let duration = world.chars.get(target).affected[0].duration;
+        assert_eq!(duration, if level == 0 { 24 } else { 19 });
+        assert!(!world
+            .chars
+            .get(untouched)
+            .aff_flagged(AffectFlags::DETECT_INVIS));
+        assert_eq!(world.objs.get(world.key).get_obj_val(2), 0);
+    }
+}
+
+#[test]
+fn lethal_scroll_spell_stops_following_spells_and_consumes_scroll() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let guard = setup_mobile_for_activity(&mut world, 0);
+    world.chars.get_mut(guard).set_hit(-10);
+    world
+        .chars
+        .get_mut(guard)
+        .set_pos(Position::MortallyWounded);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    let action = world.texts.add_text(String::new());
+    let scroll = world.objs.get_mut(world.key);
+    scroll.set_in_room(NOWHERE);
+    scroll.set_obj_type(ItemType::Scroll);
+    scroll.action_description = action;
+    scroll.set_obj_val(0, 10);
+    scroll.set_obj_val(1, crate::spells::SPELL_MAGIC_MISSILE);
+    scroll.set_obj_val(2, crate::spells::SPELL_ARMOR);
+    scroll.set_obj_val(3, crate::spells::SPELL_DETECT_INVIS);
+    world.db.object_list.push(world.key);
+    crate::handler::obj_to_char(
+        world.objs.get_mut(world.key),
+        world.chars.get_mut(world.player),
+    );
+    crate::magic::with_saving_roll(0, || world.command("recite key guard"));
+    let target = world.chars.get(guard);
+    assert!(target.mob_flagged(MOB_NOTDEADYET));
+    assert!(target.affected.is_empty());
+    assert!(!world.chars.get(world.player).carrying.contains(&world.key));
+    assert!(!world.db.object_list.contains(&world.key));
+    assert!(world.db.world[0].contents.iter().any(|&id| world
+        .objs
+        .get(id)
+        .short_description
+        .as_ref()
+        == "the corpse of a guard"));
+}
+
+#[test]
+fn scroll_applies_multiple_spells_to_an_object_target() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Food);
+    world.objs.get_mut(world.key).set_obj_val(3, 0);
+    let mut scroll = ObjData {
+        item_number: -1,
+        name: Rc::from("scroll"),
+        short_description: Rc::from("a scroll"),
+        ..ObjData::default()
+    };
+    scroll.set_in_room(NOWHERE);
+    scroll.set_obj_type(ItemType::Scroll);
+    scroll.action_description = world.texts.add_text(String::new());
+    scroll.set_obj_val(0, 10);
+    scroll.set_obj_val(1, crate::spells::SPELL_POISON);
+    scroll.set_obj_val(2, crate::spells::SPELL_REMOVE_POISON);
+    scroll.set_obj_val(3, crate::spells::SPELL_BLESS);
+    let scroll = world.objs.push(scroll);
+    world.db.object_list.push(scroll);
+    crate::handler::obj_to_char(
+        world.objs.get_mut(scroll),
+        world.chars.get_mut(world.player),
+    );
+
+    let output = world.command("recite scroll key");
+    assert!(output.contains("recite"), "{output:?}");
+    assert_eq!(output.matches("steams briefly").count(), 2, "{output:?}");
+    assert!(output.contains("glows briefly"), "{output:?}");
+    let target = world.objs.get(world.key);
+    assert_eq!(target.get_obj_val(3), 0);
+    assert!(target.obj_flagged(ExtraFlags::BLESS));
+    assert!(world.db.world[0].contents.contains(&world.key));
+    assert!(!world.db.object_list.contains(&scroll));
+    assert!(!world.chars.get(world.player).carrying.contains(&scroll));
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+}
+
+#[test]
+fn scroll_requires_a_valid_target_and_stops_after_an_empty_spell_slot() {
+    let mut world = TestWorld::new();
+    crate::spell_parser::mag_assign_spells(&mut world.db);
+    let (target, _) = add_player(&mut world, "Bob", 0);
+    world.db.obj_from_room(world.objs.get_mut(world.key));
+    let empty_action = world.texts.add_text(String::new());
+    {
+        let scroll = world.objs.get_mut(world.key);
+        scroll.set_in_room(NOWHERE);
+        scroll.set_obj_type(ItemType::Scroll);
+        scroll.action_description = empty_action;
+        scroll.set_obj_val(0, 10);
+        scroll.set_obj_val(1, crate::spells::SPELL_ARMOR);
+        scroll.set_obj_val(2, 0);
+        scroll.set_obj_val(3, crate::spells::SPELL_DETECT_INVIS);
+    }
+    world.db.object_list.push(world.key);
+    crate::handler::obj_to_char(
+        world.objs.get_mut(world.key),
+        world.chars.get_mut(world.player),
+    );
+    let output = world.command("recite key nobody");
+    assert!(output.contains("nothing to here to affect"), "{output:?}");
+    assert!(world.chars.get(world.player).carrying.contains(&world.key));
+    assert_eq!(world.chars.get(world.player).get_wait_state(), 0);
+    assert!(world.chars.get(target).affected.is_empty());
+    let output = world.command("recite key Bob");
+    assert!(output.contains("recite"), "{output:?}");
+    assert!(!world.chars.get(world.player).carrying.contains(&world.key));
+    assert!(!world.db.object_list.contains(&world.key));
+    assert_eq!(world.chars.get(target).get_ac(), -20);
+    assert_eq!(world.chars.get(target).affected.len(), 1);
+    assert!(!world
+        .chars
+        .get(target)
+        .aff_flagged(AffectFlags::DETECT_INVIS));
+    assert_eq!(
+        world.chars.get(world.player).get_wait_state(),
+        crate::structs::PULSE_VIOLENCE as i32
+    );
+}
+
+#[test]
+fn peaceful_room_blocks_violent_wand_and_scroll_after_consumption() {
+    for (item_type, command) in [
+        (ItemType::Wand, "use key guard"),
+        (ItemType::Scroll, "recite key guard"),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        world.db.world[0].room_flags.insert(RoomFlags::PEACEFUL);
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        let action = world.texts.add_text(String::new());
+        let item = world.objs.get_mut(world.key);
+        item.set_in_room(NOWHERE);
+        item.set_obj_type(item_type);
+        item.action_description = action;
+        item.set_obj_val(0, 10);
+        if item_type == ItemType::Wand {
+            item.set_obj_val(2, 1);
+            item.set_obj_val(3, crate::spells::SPELL_MAGIC_MISSILE);
+            crate::handler::equip_char(
+                &mut world.game.descriptors,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                world.player,
+                world.key,
+                WEAR_HOLD,
+            );
+        } else {
+            item.set_obj_val(1, crate::spells::SPELL_MAGIC_MISSILE);
+            item.set_obj_val(2, crate::spells::SPELL_ARMOR);
+            world.db.object_list.push(world.key);
+            crate::handler::obj_to_char(
+                world.objs.get_mut(world.key),
+                world.chars.get_mut(world.player),
+            );
+        }
+        let output = world.command(command);
+        assert!(
+            output.contains("dispelling your violent magic"),
+            "{command}: {output:?}"
+        );
+        assert_eq!(world.chars.get(guard).get_hit(), 1000);
+        assert!(world.chars.get(guard).affected.is_empty());
+        assert_eq!(world.chars.get(guard).fighting_id(), None);
+        assert_eq!(
+            world.chars.get(world.player).get_wait_state(),
+            crate::structs::PULSE_VIOLENCE as i32
+        );
+        if item_type == ItemType::Wand {
+            assert_eq!(world.objs.get(world.key).get_obj_val(2), 0);
+            assert_eq!(
+                world.chars.get(world.player).get_eq(WEAR_HOLD),
+                Some(world.key)
+            );
+        } else {
+            assert!(!world.db.object_list.contains(&world.key));
+            assert!(!world.chars.get(world.player).carrying.contains(&world.key));
+        }
+    }
+}
+
+#[test]
+fn no_magic_room_spends_wand_and_staff_charges_without_applying_spells() {
+    for (item_type, command) in [
+        (ItemType::Wand, "use key guard"),
+        (ItemType::Staff, "use key"),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        world.db.world[0].room_flags.insert(RoomFlags::NOMAGIC);
+        let guard = setup_mobile_for_activity(&mut world, 0);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        let action = world.texts.add_text(String::new());
+        let item = world.objs.get_mut(world.key);
+        item.set_in_room(NOWHERE);
+        item.set_obj_type(item_type);
+        item.action_description = action;
+        item.set_obj_val(0, 10);
+        item.set_obj_val(2, 1);
+        item.set_obj_val(3, crate::spells::SPELL_ARMOR);
+        crate::handler::equip_char(
+            &mut world.game.descriptors,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+            world.player,
+            world.key,
+            WEAR_HOLD,
+        );
+        let original_ac = world.chars.get(guard).get_ac();
+        let output = world.command(command);
+        assert!(
+            output.contains("Your magic fizzles out and dies."),
+            "{command}: {output:?}"
+        );
+        assert_eq!(world.objs.get(world.key).get_obj_val(2), 0, "{command}");
+        assert_eq!(world.chars.get(guard).get_ac(), original_ac, "{command}");
+        assert!(world.chars.get(guard).affected.is_empty(), "{command}");
+        assert_eq!(
+            world.chars.get(world.player).get_eq(WEAR_HOLD),
+            Some(world.key)
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_wait_state(),
+            crate::structs::PULSE_VIOLENCE as i32
+        );
+    }
+}
+
+#[test]
+fn no_magic_room_consumes_scrolls_and_potions_without_applying_spells() {
+    for (item_type, command) in [
+        (ItemType::Potion, "quaff key"),
+        (ItemType::Scroll, "recite key"),
+    ] {
+        let mut world = TestWorld::new();
+        crate::spell_parser::mag_assign_spells(&mut world.db);
+        world.db.world[0].room_flags.insert(RoomFlags::NOMAGIC);
+        world.chars.get_mut(world.player).set_mana(100);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        let empty_action = world.texts.add_text(String::new());
+        {
+            let item = world.objs.get_mut(world.key);
+            item.set_in_room(NOWHERE);
+            item.set_obj_type(item_type);
+            item.action_description = empty_action;
+            item.set_obj_val(0, 10);
+            item.set_obj_val(1, crate::spells::SPELL_ARMOR);
+            item.set_obj_val(2, crate::spells::SPELL_BLESS);
+            item.set_obj_val(3, crate::spells::SPELL_DETECT_INVIS);
+        }
+        world.db.object_list.push(world.key);
+        crate::handler::obj_to_char(
+            world.objs.get_mut(world.key),
+            world.chars.get_mut(world.player),
+        );
+        let output = world.command(command);
+        assert_eq!(
+            output.matches("Your magic fizzles out and dies.").count(),
+            1,
+            "{command}: {output:?}"
+        );
+        let player = world.chars.get(world.player);
+        assert!(player.affected.is_empty());
+        assert_eq!(player.get_ac(), 0);
+        assert_eq!(player.get_hitroll(), 0);
+        assert!(!player.aff_flagged(AffectFlags::DETECT_INVIS));
+        assert_eq!(player.get_mana(), 100);
+        assert_eq!(
+            player.get_wait_state(),
+            crate::structs::PULSE_VIOLENCE as i32
+        );
+        assert!(!player.carrying.contains(&world.key));
+        assert!(!world.db.object_list.contains(&world.key));
+    }
+}
+
+#[test]
+fn detection_and_protection_spells_extend_then_expire_independently() {
+    for (spell, flag, duration) in [
+        (
+            crate::spells::SPELL_DETECT_ALIGN,
+            AffectFlags::DETECT_ALIGN,
+            22,
+        ),
+        (
+            crate::spells::SPELL_DETECT_MAGIC,
+            AffectFlags::DETECT_MAGIC,
+            22,
+        ),
+        (
+            crate::spells::SPELL_INFRAVISION,
+            AffectFlags::INFRAVISION,
+            22,
+        ),
+        (
+            crate::spells::SPELL_PROT_FROM_EVIL,
+            AffectFlags::PROTECT_EVIL,
+            24,
+        ),
+        (crate::spells::SPELL_WATERWALK, AffectFlags::WATERWALK, 24),
+    ] {
+        let mut world = TestWorld::new();
+        world.db.character_list.push(world.player);
+        for spellnum in [crate::spells::SPELL_DETECT_INVIS, spell, spell] {
+            crate::magic::mag_affects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                spellnum,
+                0,
+            );
+        }
+        let player = world.chars.get_mut(world.player);
+        assert!(player.aff_flagged(flag), "spell={spell}");
+        assert_eq!(player.affected.len(), 2, "spell={spell}");
+        let effect = player
+            .affected
+            .iter_mut()
+            .find(|effect| effect._type == spell as i16)
+            .unwrap();
+        let actual_duration = effect.duration;
+        assert_eq!(actual_duration, duration * 2, "spell={spell}");
+        effect.duration = 0;
+        crate::magic::affect_update(
+            &mut world.game,
+            &mut world.chars,
+            &mut world.db,
+            &mut world.objs,
+        );
+        let player = world.chars.get(world.player);
+        assert!(!player.aff_flagged(flag), "spell={spell}");
+        assert!(
+            player.aff_flagged(AffectFlags::DETECT_INVIS),
+            "spell={spell}"
+        );
+        assert_eq!(player.affected.len(), 1, "spell={spell}");
+    }
+}
+
+#[test]
+fn object_curse_and_poison_are_idempotent_and_reversible() {
+    for (item_type, spell, cure) in [
+        (
+            ItemType::Weapon,
+            crate::spells::SPELL_CURSE,
+            crate::spells::SPELL_REMOVE_CURSE,
+        ),
+        (
+            ItemType::Food,
+            crate::spells::SPELL_POISON,
+            crate::spells::SPELL_REMOVE_POISON,
+        ),
+        (
+            ItemType::Drinkcon,
+            crate::spells::SPELL_POISON,
+            crate::spells::SPELL_REMOVE_POISON,
+        ),
+        (
+            ItemType::Fountain,
+            crate::spells::SPELL_POISON,
+            crate::spells::SPELL_REMOVE_POISON,
+        ),
+    ] {
+        let mut world = TestWorld::new();
+        world.objs.get_mut(world.key).set_obj_type(item_type);
+        world.objs.get_mut(world.key).set_obj_val(2, 8);
+        world.objs.get_mut(world.key).set_obj_val(3, 0);
+        for (cast, changed) in [(spell, true), (spell, false), (cure, true), (cure, false)] {
+            world
+                .game
+                .descriptors
+                .get_mut(world.descriptor)
+                .output
+                .clear();
+            crate::magic::mag_alter_objs(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.key,
+                cast,
+                0,
+            );
+            let obj = world.objs.get(world.key);
+            let afflicted = cast == spell;
+            if item_type == ItemType::Weapon {
+                assert_eq!(obj.obj_flagged(ExtraFlags::NODROP), afflicted);
+                assert_eq!(obj.get_obj_val(2), if afflicted { 7 } else { 8 });
+            } else {
+                assert_eq!(obj.get_obj_val(3), i32::from(afflicted));
+                assert_eq!(obj.get_obj_val(2), 8);
+            }
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert_eq!(
+                output.contains(crate::config::NOEFFECT.trim()),
+                !changed,
+                "{item_type:?}: {output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn saving_throw_uses_class_npc_table_modifiers_and_strict_threshold() {
+    let mut world = TestWorld::new();
+    let npc = setup_mobile_for_activity(&mut world, 0);
+    for (id, threshold) in [(world.player, 59), (npc, 50)] {
+        let character = world.chars.get_mut(id);
+        character.set_class(Class::MagicUser);
+        character.set_level(10);
+        character.set_save(crate::spells::SAVING_PARA as usize, 3);
+        for (roll, modifier, expected) in [
+            (threshold + 1, -2, false),
+            (threshold + 2, -2, true),
+            (0, -100, false),
+            (1, -100, false),
+            (2, -100, true),
+            (99, 100, false),
+        ] {
+            let result = crate::magic::with_saving_roll(roll, || {
+                crate::magic::mag_savingthrow(character, crate::spells::SAVING_PARA, modifier)
+            });
+            assert_eq!(
+                result, expected,
+                "threshold={threshold}, roll={roll}, modifier={modifier}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cursed_weapon_cannot_be_given_until_remove_curse_is_cast() {
+    let mut world = TestWorld::new();
+    let (recipient, _) = add_player(&mut world, "Bob", 0);
+    world.objs.get_mut(world.key).set_obj_type(ItemType::Weapon);
+    world.objs.get_mut(world.key).set_obj_val(2, 8);
+    world.command("get key");
+    crate::magic::mag_alter_objs(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.key,
+        crate::spells::SPELL_CURSE,
+        0,
+    );
+    let output = world.command("give key bob");
+    assert!(output.contains("can't let go"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+    assert_eq!(world.objs.get(world.key).get_obj_val(2), 7);
+    assert!(world.chars.get(recipient).carrying.is_empty());
+
+    crate::magic::mag_alter_objs(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.key,
+        crate::spells::SPELL_REMOVE_CURSE,
+        0,
+    );
+    let output = world.command("give key bob");
+    assert!(output.contains("You give"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(recipient));
+    assert_eq!(world.objs.get(world.key).get_obj_val(2), 8);
+    assert!(!world.objs.get(world.key).obj_flagged(ExtraFlags::NODROP));
+    assert!(!world.chars.get(world.player).carrying.contains(&world.key));
+    assert!(world.chars.get(recipient).carrying.contains(&world.key));
+}
+
+#[test]
+fn waterwalk_allows_crossing_water_until_the_spell_expires() {
+    let mut world = TestWorld::new();
+    world.db.character_list.push(world.player);
+    world.db.world[1].sector_type = SectorType::WaterNoSwim;
+    let output = world.command("north");
+    assert!(output.contains("need a boat"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).in_room(), 0);
+
+    crate::magic::mag_affects(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+        10,
+        world.player,
+        world.player,
+        crate::spells::SPELL_WATERWALK,
+        0,
+    );
+    world.command("north");
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+    assert!(!world.db.world[0].peoples.contains(&world.player));
+    assert!(world.db.world[1].peoples.contains(&world.player));
+
+    world.chars.get_mut(world.player).affected[0].duration = 0;
+    crate::magic::affect_update(
+        &mut world.game,
+        &mut world.chars,
+        &mut world.db,
+        &mut world.objs,
+    );
+    assert!(!world
+        .chars
+        .get(world.player)
+        .aff_flagged(AffectFlags::WATERWALK));
+    let output = world.command("south");
+    assert!(output.contains("need a boat"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).in_room(), 1);
+    assert!(world.db.world[1].peoples.contains(&world.player));
+}
+
+#[test]
+fn character_cures_remove_all_matching_effects_and_preserve_other_spells() {
+    for (cure, afflicted, flag) in [
+        (
+            crate::spells::SPELL_CURE_BLIND,
+            crate::spells::SPELL_BLINDNESS,
+            AffectFlags::BLIND,
+        ),
+        (
+            crate::spells::SPELL_HEAL,
+            crate::spells::SPELL_BLINDNESS,
+            AffectFlags::BLIND,
+        ),
+        (
+            crate::spells::SPELL_REMOVE_POISON,
+            crate::spells::SPELL_POISON,
+            AffectFlags::POISON,
+        ),
+        (
+            crate::spells::SPELL_REMOVE_CURSE,
+            crate::spells::SPELL_CURSE,
+            AffectFlags::CURSE,
+        ),
+    ] {
+        let mut world = TestWorld::new();
+        let base_hitroll = world.chars.get(world.player).get_hitroll();
+        for (spell, bitvector, modifier) in [
+            (afflicted, flag, -2),
+            (afflicted, flag, -1),
+            (
+                crate::spells::SPELL_DETECT_INVIS,
+                AffectFlags::DETECT_INVIS,
+                0,
+            ),
+        ] {
+            crate::handler::affect_to_char(
+                &world.objs,
+                world.chars.get_mut(world.player),
+                AffectedType {
+                    _type: spell as i16,
+                    duration: 10,
+                    modifier,
+                    location: ApplyType::Hitroll,
+                    bitvector,
+                },
+            );
+        }
+        for attempt in 0..2 {
+            world
+                .game
+                .descriptors
+                .get_mut(world.descriptor)
+                .output
+                .clear();
+            crate::magic::mag_unaffects(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.objs,
+                10,
+                world.player,
+                world.player,
+                cure,
+                0,
+            );
+            let player = world.chars.get(world.player);
+            assert!(!player.aff_flagged(flag), "cure={cure}");
+            assert!(player.aff_flagged(AffectFlags::DETECT_INVIS), "cure={cure}");
+            assert_eq!(player.get_hitroll(), base_hitroll, "cure={cure}");
+            assert_eq!(player.affected.len(), 1, "cure={cure}");
+            let output =
+                String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
+            assert_eq!(
+                output.contains(crate::config::NOEFFECT.trim()),
+                attempt == 1 && cure != crate::spells::SPELL_HEAL,
+                "cure={cure}, attempt={attempt}: {output:?}"
+            );
+        }
+    }
 }

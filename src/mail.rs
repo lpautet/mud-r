@@ -146,7 +146,7 @@ fn mail_recip_ok(
     let mut victim = CharData::default();
     clear_char(&mut victim);
     if db.load_char(name, &mut tmp_store).is_some() {
-        store_to_char(texts, &tmp_store, &mut victim);
+        store_to_char(texts, objs, &tmp_store, &mut victim);
         let victim = &Rc::from(victim);
         db.char_to_room(chars, objs, victim.id(), 0);
         if !victim.plr_flagged(PLR_DELETED) {

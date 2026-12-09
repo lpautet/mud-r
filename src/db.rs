@@ -1129,7 +1129,10 @@ impl DB {
         let mut reader = BufReader::new(file);
 
         const MODES: [&str; 3] = ["world", "mob", "obj"];
-        let regex = Regex::new(r"^#(\d{1,9})").unwrap_or_else(|e| panic!("Regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| Regex::new(r"^#(\d{1,9})").expect("valid world parser regex"))
+        };
 
         loop {
             /*
@@ -1543,7 +1546,10 @@ fn parse_simple_mob(reader: &mut BufReader<File>, mobch: &mut CharData, nr: i32)
         process::exit(1);
     }
 
-    let regex = Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})d(-?\d{1,9})\+(-?\d{1,9})\s(-?\d{1,9})d(-?\d{1,9})\+(-?\d{1,9})").unwrap_or_else(|e| panic!("regex error: {}", e));
+    let regex = {
+        static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        PARSER.get_or_init(|| Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})d(-?\d{1,9})\+(-?\d{1,9})\s(-?\d{1,9})d(-?\d{1,9})\+(-?\d{1,9})").expect("valid world parser regex"))
+    };
     match regex.captures(line.as_str()) {
         None => {
             error!("SYSERR: Format error in mob #{}, first line after S flag\n...expecting line of form '# # # #d#+# #d#+#'", nr);
@@ -1601,8 +1607,12 @@ fn parse_simple_mob(reader: &mut BufReader<File>, mobch: &mut CharData, nr: i32)
         process::exit(1);
     }
 
-    let regex =
-        Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})").unwrap_or_else(|e| panic!("regex error: {}", e));
+    let regex = {
+        static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        PARSER.get_or_init(|| {
+            Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})").expect("valid world parser regex")
+        })
+    };
     match regex.captures(line.as_str()) {
         None => {
             error!("SYSERR: Format error in mob #{}, second line after S flag\n...expecting line of form '# #'", nr);
@@ -1625,8 +1635,12 @@ fn parse_simple_mob(reader: &mut BufReader<File>, mobch: &mut CharData, nr: i32)
         process::exit(1);
     }
 
-    let regex = Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})")
-        .unwrap_or_else(|e| panic!("regex error: {}", e));
+    let regex = {
+        static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        PARSER.get_or_init(|| {
+            Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})").expect("valid world parser regex")
+        })
+    };
     match regex.captures(line.as_str()) {
         None => {
             error!(
@@ -1813,8 +1827,13 @@ impl DB {
             process::exit(1);
         }
 
-        let regex = Regex::new(r"^(\S+)\s(\S+)\s(-?\+?\d{1,9})\s([SE])")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^(\S+)\s(\S+)\s(-?\+?\d{1,9})\s([SE])")
+                    .expect("valid world parser regex")
+            })
+        };
         match regex.captures(line.as_str()) {
             None => {
                 error!("SYSERR: Format error after string section of mob #{}\n...expecting line of form '# # # {{S | E}}'", nr);
@@ -1989,8 +2008,12 @@ impl DB {
             process::exit(1);
         }
 
-        let regex = Regex::new(r"^(\d{1,9})\s(\S+)\s(\S+)")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^(\d{1,9})\s(\S+)\s(\S+)").expect("valid world parser regex")
+            })
+        };
         match regex.captures(line.as_str()) {
             None => {
                 error!(
@@ -2016,8 +2039,13 @@ impl DB {
             );
             process::exit(1);
         }
-        let regex = Regex::new(r"^(-?\+?\d{1,9})\s(-?\+?\d{1,9})\s(-?\+?\d{1,9})\s(-?\+?\d{1,9})")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^(-?\+?\d{1,9})\s(-?\+?\d{1,9})\s(-?\+?\d{1,9})\s(-?\+?\d{1,9})")
+                    .expect("valid world parser regex")
+            })
+        };
         match regex.captures(line.as_str()) {
             None => {
                 error!(
@@ -2056,8 +2084,13 @@ impl DB {
             );
             process::exit(1);
         }
-        let regex = Regex::new(r"^(-?\+?\d{1,9})\s(-?\+?\d{1,9})\s(-?\+?\d{1,9})")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^(-?\+?\d{1,9})\s(-?\+?\d{1,9})\s(-?\+?\d{1,9})")
+                    .expect("valid world parser regex")
+            })
+        };
         match regex.captures(line.as_str()) {
             None => {
                 error!(
@@ -2097,8 +2130,12 @@ impl DB {
         let buf2 = ", after numeric constants\n...expecting 'E', 'A', '$', or next object number";
         let mut j = 0;
 
-        let regex = Regex::new(r"^(-?\+?\d{1,9})\s+(-?\+?\d{1,9})")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^(-?\+?\d{1,9})\s+(-?\+?\d{1,9})").expect("valid world parser regex")
+            })
+        };
         loop {
             if get_line(reader, &mut line) == 0 {
                 error!("SYSERR: Format error in {}", buf2);
@@ -2213,7 +2250,10 @@ impl DB {
 
         line_num += get_line(&mut reader, &mut buf);
 
-        let regex = Regex::new(r"^#(\d{1,9})").unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| Regex::new(r"^#(\d{1,9})").expect("valid world parser regex"))
+        };
         match regex.captures(buf.as_str()) {
             None => {
                 error!("SYSERR: Format error #1 in {}, line {}", zname, line_num);
@@ -2234,8 +2274,13 @@ impl DB {
         z.name = buf.clone();
 
         line_num += get_line(&mut reader, &mut buf);
-        let regex = Regex::new(r"^(\d{1,9})\s(\d{0,9})\s(\d{0,9})\s(\d{0,9})")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^(\d{1,9})\s(\d{0,9})\s(\d{0,9})\s(\d{0,9})")
+                    .expect("valid world parser regex")
+            })
+        };
         match regex.captures(buf.as_str()) {
             None => {
                 error!(
@@ -2269,10 +2314,19 @@ impl DB {
         }
 
         let mut cmd_no = 0;
-        let regex3 = Regex::new(r"^\s(\d{1,9})\s(\d{0,9})\s(\d{0,9})")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
-        let regex4 = Regex::new(r"^\s(\d{1,9})\s(\d{0,9})\s(\d{0,9})\s(\d{0,9})")
-            .unwrap_or_else(|e| panic!("regex error: {}", e));
+        let regex3 = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^\s(\d{1,9})\s(\d{0,9})\s(\d{0,9})").expect("valid world parser regex")
+            })
+        };
+        let regex4 = {
+            static PARSER: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+            PARSER.get_or_init(|| {
+                Regex::new(r"^\s(\d{1,9})\s(\d{0,9})\s(\d{0,9})\s(\d{0,9})")
+                    .expect("valid world parser regex")
+            })
+        };
         loop {
             let tmp = get_line(&mut reader, &mut buf);
             if tmp == 0 {
@@ -3172,7 +3226,7 @@ impl CharFileU {
 }
 
 /* copy data from the file structure to a char struct */
-pub fn store_to_char(texts: &mut TextDepot, st: &CharFileU, ch: &mut CharData) {
+pub fn store_to_char(texts: &mut TextDepot, objs: &ObjDepot, st: &CharFileU, ch: &mut CharData) {
     ch.set_sex(st.sex);
     ch.set_class(st.chclass);
     ch.set_level(st.level);
@@ -3215,7 +3269,7 @@ pub fn store_to_char(texts: &mut TextDepot, st: &CharFileU, ch: &mut CharData) {
     /* Add all spell effects */
     for affect in &st.affected {
         if affect._type != 0 {
-            ch.affected.push(*affect);
+            crate::handler::affect_to_char(objs, ch, *affect);
         }
     }
 
@@ -3224,7 +3278,9 @@ pub fn store_to_char(texts: &mut TextDepot, st: &CharFileU, ch: &mut CharData) {
      * real time, we'll set your HMV back to full
      */
 
-    if !ch.aff_flagged(AffectFlags::POISON) && time_now() - st.last_logon >= SECS_PER_REAL_HOUR {
+    if !ch.aff_flagged(AffectFlags::POISON)
+        && time_now().saturating_sub(st.last_logon) >= SECS_PER_REAL_HOUR
+    {
         ch.set_hit(ch.get_max_hit());
         ch.set_move(ch.get_max_move());
         ch.set_mana(ch.get_max_mana());
@@ -3253,6 +3309,7 @@ pub fn char_to_store(
         }
     }
     let ch = chars.get_mut(chid);
+    let live_affects = ch.affected.clone();
     if ch.affected.len() > MAX_AFFECT {
         error!("SYSERR: WARNING: OUT OF STORE ROOM FOR AFFECTED TYPES!!!");
     }
@@ -3335,10 +3392,8 @@ pub fn char_to_store(
     st.pwd.copy_from_slice(&ch.get_passwd());
 
     /* add spell and eq affections back in now */
-    for affect in &st.affected {
-        if affect._type != 0 {
-            ch.affected.push(*affect);
-        }
+    for affect in live_affects {
+        crate::handler::affect_to_char(objs, ch, affect);
     }
 
     for (i, char_eq) in char_eq.iter().enumerate() {
