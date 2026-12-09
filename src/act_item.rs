@@ -1760,29 +1760,17 @@ pub fn name_from_drinkcon(objs: &mut ObjDepot, oid: Option<ObjId>) {
             return;
         }
 
-        let mut new_name = String::new();
-        let next = "";
-        let bname = &objs.get(oid).name;
-        let mut cur_name = bname.as_ref();
-        while !cur_name.is_empty() {
-            if cur_name.starts_with(' ') {
-                cur_name = &cur_name[1..];
-            }
-            let i = cur_name.find(' ');
-            let cpylen = i.unwrap_or(cur_name.len());
-
-            if cur_name.starts_with(liqname) {
-                cur_name = next;
-                continue;
-            }
-
-            if !new_name.is_empty() {
-                new_name.push(' ');
-            } else {
-                new_name.push_str(&cur_name[0..cpylen])
-            }
-            cur_name = next;
-        }
+        let new_name = objs
+            .get(oid)
+            .name
+            .split_whitespace()
+            .filter(|word| {
+                !word
+                    .get(..liqname.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(liqname))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
 
         objs.get_mut(oid).name = Rc::from(new_name.as_str());
     }

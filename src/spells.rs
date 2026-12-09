@@ -17,7 +17,7 @@ use crate::act_item::{name_from_drinkcon, name_to_drinkcon, weight_change_object
 use crate::config::PK_ALLOWED;
 use crate::constants::{AFFECTED_BITS, APPLY_TYPES, EXTRA_BITS, ITEM_TYPES};
 use crate::fight::compute_armor_class;
-use crate::handler::{affect_to_char, isname};
+use crate::handler::{affect_to_char, fname, isname};
 use crate::magic::mag_savingthrow;
 use crate::spell_parser::{skill_name, UNUSED_SPELLNAME};
 use crate::structs::{
@@ -365,6 +365,27 @@ pub fn spell_recall(
     look_at_room(&mut game.descriptors, db, chars, texts, objs, victim, false);
 }
 
+pub(crate) fn teleport_destination(
+    db: &DB,
+    mut choose: impl FnMut(u32, u32) -> u32,
+) -> Option<RoomRnum> {
+    let forbidden = RoomFlags::PRIVATE | RoomFlags::DEATH | RoomFlags::GODROOM;
+    if !db
+        .world
+        .iter()
+        .any(|room| !room.room_flags.intersects(forbidden))
+    {
+        return None;
+    }
+    let last = (db.world.len() - 1) as u32;
+    loop {
+        let room = choose(0, last) as RoomRnum;
+        if !db.room_flagged(room, forbidden) {
+            return Some(room);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spell_teleport(
     game: &mut Game,
@@ -377,7 +398,6 @@ pub fn spell_teleport(
     victim_id: Option<CharId>,
     _obj: Option<ObjId>,
 ) {
-    let mut to_room;
     let Some(victim_id) = victim_id else {
         return;
     };
@@ -385,15 +405,9 @@ pub fn spell_teleport(
     if victim.is_npc() {
         return;
     }
-    loop {
-        to_room = rand_number(0, db.world.len() as u32);
-        if !db.room_flagged(
-            to_room as RoomRnum,
-            RoomFlags::PRIVATE | RoomFlags::DEATH | RoomFlags::GODROOM,
-        ) {
-            break;
-        }
-    }
+    let Some(to_room) = teleport_destination(db, rand_number) else {
+        return;
+    };
 
     act(
         &mut game.descriptors,
@@ -408,7 +422,7 @@ pub fn spell_teleport(
     );
     let victim = chars.get_mut(victim_id);
     db.char_from_room(objs, victim);
-    db.char_to_room(chars, objs, victim_id, to_room as RoomRnum);
+    db.char_to_room(chars, objs, victim_id, to_room);
     let victim = chars.get(victim_id);
     act(
         &mut game.descriptors,
@@ -559,25 +573,23 @@ pub fn spell_locate_object(
     let Some(chid) = chid else { return };
     let Some(oid) = oid else { return };
     let ch = chars.get(chid);
-    let mut name = String::new();
-    name.push_str(&objs.get(oid).name);
+    let name = fname(&objs.get(oid).name);
     let mut j = level / 2;
 
     for &i in &db.object_list {
+        if j == 0 {
+            break;
+        }
         if !isname(&name, objs.get(i).name.as_ref()) {
             continue;
         }
 
-        send_to_char(
-            &mut game.descriptors,
-            ch,
-            format!(
-                "{}{}",
-                objs.get(i).short_description[0..0].to_uppercase(),
-                &objs.get(i).short_description[1..]
-            )
-            .as_str(),
-        );
+        let mut description = objs.get(i).short_description.chars();
+        let capitalized = match description.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), description.as_str()),
+            None => String::new(),
+        };
+        send_to_char(&mut game.descriptors, ch, &capitalized);
 
         if let Some(carried_by) = objs.get(i).carried_by {
             let msg = format!(
@@ -765,6 +777,7 @@ pub fn spell_identify(
         );
 
         if !objs.get(oid).get_obj_affect().is_empty() {
+            bitbuf.clear();
             sprintbit(
                 objs.get(oid).get_obj_affect().bits(),
                 &AFFECTED_BITS,
@@ -773,10 +786,11 @@ pub fn spell_identify(
             send_to_char(
                 &mut game.descriptors,
                 ch,
-                format!("Item will give you following abilities:  %{}\r\n", bitbuf).as_str(),
+                format!("Item will give you following abilities:  {}\r\n", bitbuf).as_str(),
             );
         }
 
+        bitbuf.clear();
         sprintbit(
             objs.get(oid).get_obj_extra().bits() as i64,
             &EXTRA_BITS,
@@ -802,15 +816,19 @@ pub fn spell_identify(
 
         match objs.get(oid).get_obj_type() {
             ItemType::Scroll | ItemType::Potion => {
+                bitbuf.clear();
                 if objs.get(oid).get_obj_val(1) >= 1 {
+                    bitbuf.push(' ');
                     bitbuf.push_str(skill_name(db, objs.get(oid).get_obj_val(1)));
                 }
 
                 if objs.get(oid).get_obj_val(2) >= 1 {
+                    bitbuf.push(' ');
                     bitbuf.push_str(skill_name(db, objs.get(oid).get_obj_val(2)));
                 }
 
                 if objs.get(oid).get_obj_val(3) >= 1 {
+                    bitbuf.push(' ');
                     bitbuf.push_str(skill_name(db, objs.get(oid).get_obj_val(3)));
                 }
 
@@ -849,10 +867,12 @@ pub fn spell_identify(
                     &mut game.descriptors,
                     ch,
                     format!(
-                        "Damage Dice is '{}D{}' for an average per-round damage of {}.\r\n",
+                        "Damage Dice is '{}D{}' for an average per-round damage of {:.1}.\r\n",
                         objs.get(oid).get_obj_val(1),
                         objs.get(oid).get_obj_val(2),
-                        (objs.get(oid).get_obj_val(2) + 1) * objs.get(oid).get_obj_val(1) / 2
+                        (f64::from(objs.get(oid).get_obj_val(2)) + 1.0)
+                            * f64::from(objs.get(oid).get_obj_val(1))
+                            / 2.0
                     )
                     .as_str(),
                 );
@@ -875,6 +895,7 @@ pub fn spell_identify(
                     send_to_char(&mut game.descriptors, ch, "Can affect you as :\r\n");
                     found = true;
                 }
+                bitbuf.clear();
                 sprinttype(
                     objs.get(oid).affected[i].location as i32,
                     &APPLY_TYPES,
@@ -915,58 +936,58 @@ pub fn spell_identify(
                 )
                 .as_str(),
             );
-            let victim = chars.get(victim_id);
-            send_to_char(
-                &mut game.descriptors,
-                ch,
-                format!(
-                    "Height {} cm, Weight {} pounds\r\n",
-                    victim.get_height(),
-                    victim.get_weight()
-                )
-                .as_str(),
-            );
-            let victim = chars.get(victim_id);
-            send_to_char(
-                &mut game.descriptors,
-                ch,
-                format!(
-                    "Level: {}, Hits: {}, Mana: {}\r\n",
-                    victim.get_level(),
-                    victim.get_hit(),
-                    victim.get_mana()
-                )
-                .as_str(),
-            );
-            let victim = chars.get(victim_id);
-            send_to_char(
-                &mut game.descriptors,
-                ch,
-                format!(
-                    "AC: {}, Hitroll: {}, Damroll: {}\r\n",
-                    compute_armor_class(victim),
-                    victim.get_hitroll(),
-                    victim.get_damroll()
-                )
-                .as_str(),
-            );
-            let victim = chars.get(victim_id);
-            send_to_char(
-                &mut game.descriptors,
-                ch,
-                format!(
-                    "Str: {}/{}, Int: {}, Wis: {}, Dex: {}, Con: {}, Cha: {}\r\n",
-                    victim.get_str(),
-                    victim.get_add(),
-                    victim.get_int(),
-                    victim.get_wis(),
-                    victim.get_dex(),
-                    victim.get_con(),
-                    victim.get_cha()
-                )
-                .as_str(),
-            );
         }
+        let victim = chars.get(victim_id);
+        send_to_char(
+            &mut game.descriptors,
+            ch,
+            format!(
+                "Height {} cm, Weight {} pounds\r\n",
+                victim.get_height(),
+                victim.get_weight()
+            )
+            .as_str(),
+        );
+        let victim = chars.get(victim_id);
+        send_to_char(
+            &mut game.descriptors,
+            ch,
+            format!(
+                "Level: {}, Hits: {}, Mana: {}\r\n",
+                victim.get_level(),
+                victim.get_hit(),
+                victim.get_mana()
+            )
+            .as_str(),
+        );
+        let victim = chars.get(victim_id);
+        send_to_char(
+            &mut game.descriptors,
+            ch,
+            format!(
+                "AC: {}, Hitroll: {}, Damroll: {}\r\n",
+                compute_armor_class(victim),
+                victim.get_hitroll(),
+                victim.get_damroll()
+            )
+            .as_str(),
+        );
+        let victim = chars.get(victim_id);
+        send_to_char(
+            &mut game.descriptors,
+            ch,
+            format!(
+                "Str: {}/{}, Int: {}, Wis: {}, Dex: {}, Con: {}, Cha: {}\r\n",
+                victim.get_str(),
+                victim.get_add(),
+                victim.get_int(),
+                victim.get_wis(),
+                victim.get_dex(),
+                victim.get_con(),
+                victim.get_cha()
+            )
+            .as_str(),
+        );
     }
 }
 
@@ -1074,9 +1095,9 @@ pub fn spell_detect_poison(
 ) {
     let Some(chid) = chid else { return };
 
+    let ch = chars.get(chid);
     if let Some(victim_id) = victim_id {
         let victim = chars.get(victim_id);
-        let ch = chars.get(chid);
         if chid == victim_id {
             if victim.aff_flagged(AffectFlags::POISON) {
                 send_to_char(
@@ -1112,44 +1133,43 @@ pub fn spell_detect_poison(
                 TO_CHAR,
             );
         }
-
-        if let Some(oid) = oid {
-            let obj = objs.get(oid);
-            match obj.get_obj_type() {
-                ItemType::Drinkcon | ItemType::Fountain | ItemType::Food => {
-                    if obj.get_obj_val(3) != 0 {
-                        act(
-                            &mut game.descriptors,
-                            chars,
-                            db,
-                            "You sense that $p has been contaminated.",
-                            false,
-                            Some(ch),
-                            Some(obj),
-                            None,
-                            TO_CHAR,
-                        );
-                    } else {
-                        act(
-                            &mut game.descriptors,
-                            chars,
-                            db,
-                            "You sense that $p is safe for consumption.",
-                            false,
-                            Some(ch),
-                            Some(obj),
-                            None,
-                            TO_CHAR,
-                        );
-                    }
-                }
-                _ => {
-                    send_to_char(
+    }
+    if let Some(oid) = oid {
+        let obj = objs.get(oid);
+        match obj.get_obj_type() {
+            ItemType::Drinkcon | ItemType::Fountain | ItemType::Food => {
+                if obj.get_obj_val(3) != 0 {
+                    act(
                         &mut game.descriptors,
-                        ch,
-                        "You sense that it should not be consumed.\r\n",
+                        chars,
+                        db,
+                        "You sense that $p has been contaminated.",
+                        false,
+                        Some(ch),
+                        Some(obj),
+                        None,
+                        TO_CHAR,
+                    );
+                } else {
+                    act(
+                        &mut game.descriptors,
+                        chars,
+                        db,
+                        "You sense that $p is safe for consumption.",
+                        false,
+                        Some(ch),
+                        Some(obj),
+                        None,
+                        TO_CHAR,
                     );
                 }
+            }
+            _ => {
+                send_to_char(
+                    &mut game.descriptors,
+                    ch,
+                    "You sense that it should not be consumed.\r\n",
+                );
             }
         }
     }

@@ -18,6 +18,25 @@ choices, including visibility, carrying capacity, minimum value, untakeable and
 overweight objects, plus equal-value selection order, pickup before movement, and
 scavenging in the destination on the next activity tick.
 Sleeping and fighting NPCs are checked for inactivity during the mobile tick.
+A magic scenario checks that detection and protection spells extend on recasting
+and expire without removing an unrelated detection effect.
+Object magic coverage checks repeated curse and poison casts and their removal,
+including weapon damage and food, drink-container, and fountain poison state.
+Character cure scenarios check removal of multiple matching effects, preservation
+of unrelated effects, and the different no-effect feedback for heal. A lethal
+scroll scenario checks that later spell slots are skipped and the scroll is consumed.
+Summon saving throws, enchantment affect slots, strength boundaries, and offensive
+spell damage ranges also have focused coverage.
+Magic-item scenarios cover character and object targets, untargeted area wands,
+staff recipients, empty spell slots, lethal scrolls, and charge or item use in
+no-magic and peaceful rooms. The repeated object curse and poison cases overlap
+some earlier focused tests but also check the full sequence across item types.
+Remaining useful coverage includes targeting precedence across equipment and
+room objects, and item effects when targets leave the room during a cast.
+Another scenario checks that removing a weapon's curse permits giving it away.
+Saving-throw coverage checks player and NPC tables, modifiers, and roll boundaries.
+Waterwalk coverage checks movement into and out of deep water before and after
+the spell expires.
 A charmed follower scenario checks movement with its master present or elsewhere.
 Other cases check aggression immediately after moving into a player’s room and
 peaceful-room protection after an NPC enters.
