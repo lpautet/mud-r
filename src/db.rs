@@ -947,6 +947,27 @@ enum DbBootMode {
     Help = 5,
 }
 
+fn read_index_line(reader: &mut BufReader<File>, prefix: &str, filename: &str) -> String {
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) => {
+            error!(
+                "SYSERR: unexpected EOF in index file {}{}",
+                prefix, filename
+            );
+            process::exit(1);
+        }
+        Ok(_) => line.trim_end().to_owned(),
+        Err(err) => {
+            error!(
+                "SYSERR: error reading index file {}{}: {}",
+                prefix, filename, err
+            );
+            process::exit(1);
+        }
+    }
+}
+
 impl DB {
     fn index_boot(&mut self, texts: &mut TextDepot, mode: DbBootMode) {
         let mut rec_count = 0;
@@ -975,11 +996,7 @@ impl DB {
 
         let mut reader = BufReader::new(db_index);
         /* first, count the number of records in the file so we can malloc */
-        let mut buf1 = String::new();
-        reader
-            .read_line(&mut buf1)
-            .expect("Error while reading index file #1");
-        buf1 = buf1.trim_end().to_string();
+        let mut buf1 = read_index_line(&mut reader, prefix, index_filename);
         while !buf1.starts_with('$') {
             let buf2 = format!("{}{}", prefix, buf1.as_str());
             match File::open(buf2.as_str()) {
@@ -1000,19 +1017,11 @@ impl DB {
                         index_filename,
                         err
                     );
-                    buf1.clear();
-                    reader
-                        .read_line(&mut buf1)
-                        .expect("Error while reading index file #2");
-                    buf1 = buf1.trim_end().to_string();
+                    buf1 = read_index_line(&mut reader, prefix, index_filename);
                     continue;
                 }
             }
-            buf1.clear();
-            reader
-                .read_line(&mut buf1)
-                .expect("Error while reading index file #3");
-            buf1 = buf1.trim_end().to_string();
+            buf1 = read_index_line(&mut reader, prefix, index_filename);
         }
 
         /* Exit if 0 records, unless this is shops */
@@ -1067,11 +1076,7 @@ impl DB {
         }
 
         reader.rewind().expect("Cannot rewind DB index file reader");
-        buf1.clear();
-        reader
-            .read_line(&mut buf1)
-            .expect("Cannot read index line #4");
-        buf1 = buf1.trim_end().to_string();
+        buf1 = read_index_line(&mut reader, prefix, index_filename);
         while !buf1.starts_with('$') {
             buf2 = format!("{}{}", prefix, buf1.as_str());
             let db_file = match File::open(buf2.as_str()) {
@@ -1101,11 +1106,7 @@ impl DB {
                 }
             }
 
-            buf1.clear();
-            reader
-                .read_line(&mut buf1)
-                .expect("Error while reading index file #5");
-            buf1 = buf1.trim_end().to_string();
+            buf1 = read_index_line(&mut reader, prefix, index_filename);
         }
 
         /* sort the help index */
@@ -1266,10 +1267,10 @@ impl DB {
             process::exit(1);
         }
 
-        static ROOM_FLAGS_REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-        let regex = ROOM_FLAGS_REGEX.get_or_init(|| {
+        static ROOM_FLAGS: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
             Regex::new(r"^(\d{1,9})\s(\S*)\s(\d{1,9})").expect("valid room flags regex")
         });
+        let regex = &*ROOM_FLAGS;
         match regex.captures(line.as_str()) {
             None => {
                 error!(
@@ -1353,10 +1354,10 @@ impl DB {
             process::exit(1);
         }
 
-        static EXIT_REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-        let regex = EXIT_REGEX.get_or_init(|| {
-            Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})").expect("valid exit regex")
+        static EXIT_DATA: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+            Regex::new(r"^(-?\d{1,9})\s(-?\d{1,9})\s(-?\d{1,9})").expect("valid room exit regex")
         });
+        let regex = &*EXIT_DATA;
         match regex.captures(line.as_str()) {
             None => {
                 error!("SYSERR: Format error, {}", buf2);
@@ -2222,18 +2223,20 @@ impl DB {
          */
         let mut num_of_cmds = 0;
 
-        buf.clear();
-        while reader.read_line(&mut buf).is_ok() {
-            buf = buf.trim_end().to_string();
-            if let Some(c) = buf.chars().next() {
-                if "MOPGERD".contains(c) || buf == "S" {
-                    num_of_cmds += 1;
-                }
-            } else {
-                break;
-            }
-
+        loop {
             buf.clear();
+            match reader.read_line(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(err) => {
+                    error!("SYSERR: Error reading zone {}: {}", zname, err);
+                    process::exit(1);
+                }
+            }
+            let line = buf.trim_end();
+            if line.chars().next().is_some_and(|c| "MOPGERD".contains(c)) || line == "S" {
+                num_of_cmds += 1;
+            }
         }
 
         reader.rewind().expect("Cannot rewind zone file");
@@ -3450,12 +3453,20 @@ pub fn fread_string(reader: &mut BufReader<File>, error: &str) -> String {
     let mut done = false;
     loop {
         tmp.clear();
-        reader.read_line(&mut tmp).unwrap_or_else(|e| {
-            panic!(
-                "SYSERR: fread_string: format error at or near {}: {}",
-                error, e
-            )
-        });
+        match reader.read_line(&mut tmp) {
+            Ok(0) => {
+                error!("SYSERR: fread_string: unexpected EOF at or near {}", error);
+                process::exit(1);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                error!(
+                    "SYSERR: fread_string: format error at or near {}: {}",
+                    error, err
+                );
+                process::exit(1);
+            }
+        }
 
         /* If there is a '~', end the string; else put an "\r\n" over the '\n'. */
         let point = tmp.find('~');

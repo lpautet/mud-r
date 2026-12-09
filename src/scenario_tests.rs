@@ -192,6 +192,127 @@ fn add_player(world: &mut TestWorld, name: &str, room: RoomRnum) -> (CharId, Des
 }
 
 #[test]
+fn zero_character_selector_finds_player_with_matching_npc_name() {
+    let mut world = TestWorld::new();
+    let guard = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .unwrap();
+    world.chars.get_mut(guard).player.description = world
+        .texts
+        .add_text("An NPC guard is standing here.".into());
+    world.chars.get_mut(guard).set_max_hit(100);
+    world.chars.get_mut(guard).set_hit(100);
+    let (player, player_desc) = add_player(&mut world, "Guard", 0);
+    world.chars.get_mut(player).player.description = world
+        .texts
+        .add_text("A player named Guard is standing here.".into());
+    world.chars.get_mut(player).set_max_hit(100);
+    world.chars.get_mut(player).set_hit(100);
+    world.db.character_list.extend([guard, player]);
+
+    let output = world.command("look guard");
+    assert!(
+        output.contains("An NPC guard is standing here."),
+        "{output:?}"
+    );
+    let output = world.command("whisper 0.guard hello");
+    assert!(output.contains("You whisper to Guard"), "{output:?}");
+    let received = String::from_utf8_lossy(&world.game.descriptors.get(player_desc).output);
+    assert!(received.contains("hello"), "{received:?}");
+
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(player));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, player, 1);
+    let mut name = String::from("0.guard");
+    let found = crate::handler::get_char_vis(
+        &world.game.descriptors,
+        &world.chars,
+        &world.db,
+        world.chars.get(world.player),
+        &mut name,
+        None,
+        crate::handler::FindFlags::CHAR_WORLD,
+    );
+    assert_eq!(found.map(|ch| ch.id()), Some(player));
+}
+
+#[test]
+fn numbered_character_names_select_the_matching_visible_person() {
+    let mut world = TestWorld::new();
+    let first = *world.db.world[0]
+        .peoples
+        .iter()
+        .find(|&&id| world.chars.get(id).is_npc())
+        .unwrap();
+    world.chars.get_mut(first).player.description =
+        world.texts.add_text("The first guard wears blue.".into());
+    world.chars.get_mut(first).set_max_hit(100);
+    world.chars.get_mut(first).set_hit(100);
+    let mut second = CharData::default();
+    second.player.name = Rc::from("guard");
+    second.player.short_descr = Rc::from("another guard");
+    second.player.description = world.texts.add_text("The second guard wears red.".into());
+    second.set_mob_flags_bit(MOB_ISNPC);
+    second.set_pos(Position::Standing);
+    second.set_max_hit(100);
+    second.set_hit(100);
+    let second = world.chars.push(second);
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, second, 0);
+
+    let output = world.command("look guard");
+    assert!(output.contains("The first guard wears blue."), "{output:?}");
+    assert!(
+        !output.contains("The second guard wears red."),
+        "{output:?}"
+    );
+    let output = world.command("look 2.guard");
+    assert!(output.contains("The second guard wears red."), "{output:?}");
+    assert!(
+        !output.contains("The first guard wears blue."),
+        "{output:?}"
+    );
+    world
+        .chars
+        .get_mut(first)
+        .set_aff_flags_bits(AffectFlags::INVISIBLE);
+    let output = world.command("look guard");
+    assert!(output.contains("The second guard wears red."), "{output:?}");
+    let output = world.command("look 2.guard");
+    assert!(
+        !output.contains("The first guard wears blue.")
+            && !output.contains("The second guard wears red."),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn thief_can_peek_at_another_players_inventory_when_looking() {
+    for (class, can_peek) in [(Class::Thief, true), (Class::Warrior, false)] {
+        let mut world = TestWorld::new();
+        let (bob, _) = add_player(&mut world, "Bob", 0);
+        world.chars.get_mut(bob).player.description = world.texts.add_text("Bob is here.".into());
+        world.chars.get_mut(world.player).set_class(class);
+        world.chars.get_mut(world.player).set_level(21);
+        world.db.obj_from_room(world.objs.get_mut(world.key));
+        world.objs.get_mut(world.key).set_in_room(NOWHERE);
+        crate::handler::obj_to_char(world.objs.get_mut(world.key), world.chars.get_mut(bob));
+
+        let output = world.command("look bob");
+        assert_eq!(output.contains("attempt to peek"), can_peek, "{output:?}");
+        assert_eq!(output.contains("a brass key"), can_peek, "{output:?}");
+        assert_eq!(world.objs.get(world.key).carried_by, Some(bob));
+        assert!(world.chars.get(world.player).carrying.is_empty());
+    }
+}
+
+#[test]
 fn combat_messages_load_comments_types_and_variants() {
     let mut world = TestWorld::new();
     let (_temp, mut file) = TempPlayerFile::new();
@@ -619,6 +740,55 @@ fn lethal_damage_creates_a_lootable_corpse_and_cleans_up_combat() {
     assert!(world.chars.get(world.player).carrying.contains(&world.key));
     assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
     assert_eq!(world.objs.get(world.key).in_obj, None);
+}
+
+#[test]
+fn class_restricted_equipment_zaps_only_the_restricted_class() {
+    for (flag, restricted, allowed) in [
+        (
+            ExtraFlags::ANTI_MAGIC_USER,
+            Class::MagicUser,
+            Class::Warrior,
+        ),
+        (ExtraFlags::ANTI_CLERIC, Class::Cleric, Class::Warrior),
+        (ExtraFlags::ANTI_THIEF, Class::Thief, Class::Warrior),
+        (ExtraFlags::ANTI_WARRIOR, Class::Warrior, Class::MagicUser),
+    ] {
+        for (class, denied) in [(restricted, true), (allowed, false)] {
+            let mut world = TestWorld::new();
+            world.chars.get_mut(world.player).set_class(class);
+            let mut robe = ObjData {
+                name: Rc::from("test robe"),
+                short_description: Rc::from("a test robe"),
+                ..ObjData::default()
+            };
+            robe.set_in_room(NOWHERE);
+            robe.set_obj_wear(WearFlags::TAKE | WearFlags::BODY);
+            robe.set_obj_extra_bit(flag);
+            robe.set_obj_weight(2);
+            let robe = world.objs.push(robe);
+            crate::handler::obj_to_char(
+                world.objs.get_mut(robe),
+                world.chars.get_mut(world.player),
+            );
+
+            let output = world.command("wear robe");
+            assert_eq!(
+                output.contains("You are zapped"),
+                denied,
+                "{flag:?}: {output:?}"
+            );
+            if denied {
+                assert_eq!(world.chars.get(world.player).get_eq(WEAR_BODY), None);
+                assert_eq!(world.objs.get(robe).carried_by, Some(world.player));
+                assert_eq!(world.objs.get(robe).worn_by, None);
+            } else {
+                assert_eq!(world.chars.get(world.player).get_eq(WEAR_BODY), Some(robe));
+                assert_eq!(world.objs.get(robe).carried_by, None);
+                assert_eq!(world.objs.get(robe).worn_by, Some(world.player));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1419,6 +1589,60 @@ fn condition_warnings_are_sent_only_when_a_condition_reaches_zero() {
     let output = String::from_utf8_lossy(&world.game.descriptors.get(world.descriptor).output);
     assert!(output.contains("You are hungry."), "{output:?}");
     assert_eq!(world.chars.get(world.player).get_cond(condition), 0);
+}
+
+#[test]
+fn player_regeneration_tick_applies_caster_class_modifiers() {
+    for position in [Position::Standing, Position::Sleeping] {
+        for (class, caster) in [
+            (Class::MagicUser, true),
+            (Class::Cleric, true),
+            (Class::Thief, false),
+            (Class::Warrior, false),
+        ] {
+            let mut world = TestWorld::new();
+            world.db.character_list.push(world.player);
+            let player = world.chars.get_mut(world.player);
+            player.set_pos(position);
+            player.set_cond(crate::structs::FULL, 24);
+            player.set_cond(crate::structs::THIRST, 24);
+            player.set_max_hit(1_000);
+            player.set_max_mana(1_000);
+            player.set_hit(100);
+            player.set_mana(100);
+            player.set_class(Class::Warrior);
+            let baseline_hit = crate::limits::hit_gain(player);
+            let baseline_mana = crate::limits::mana_gain(player);
+            assert!(baseline_hit > 0 && baseline_mana > 0);
+            player.set_class(class);
+            let expected_hit = if caster {
+                baseline_hit / 2
+            } else {
+                baseline_hit
+            };
+            let expected_mana = if caster {
+                baseline_mana * 2
+            } else {
+                baseline_mana
+            };
+
+            world.game.point_update(
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+            );
+
+            assert_eq!(
+                world.chars.get(world.player).get_hit(),
+                100 + i16::from(expected_hit)
+            );
+            assert_eq!(
+                world.chars.get(world.player).get_mana(),
+                100 + i16::from(expected_mana)
+            );
+        }
+    }
 }
 
 #[test]
@@ -2971,6 +3195,2472 @@ fn aggressive_mobile_cannot_attack_a_player_in_a_peaceful_destination() {
     assert!(world.db.combat_list.is_empty());
 }
 
+fn shop_world_with_two_swords() -> (TestWorld, CharId, Vec<ObjId>) {
+    let mut world = TestWorld::new();
+    let keeper = setup_mobile_for_activity(&mut world, 0);
+    world.db.no_specials = false;
+    world.db.character_list.push(world.player);
+    world.chars.get_mut(world.player).set_cha(15);
+    world.chars.get_mut(world.player).set_gold(500);
+    world.chars.get_mut(keeper).set_cha(15);
+    world.chars.get_mut(keeper).set_gold(100);
+    world.db.shop_index.push(crate::shops::ShopData {
+        vnum: 1,
+        producing: vec![],
+        profit_buy: 1.0,
+        profit_sell: 0.5,
+        type_: vec![],
+        no_such_item1: Rc::from("%s no such item"),
+        no_such_item2: Rc::from("%s no such item"),
+        missing_cash1: Rc::from("%s no cash"),
+        missing_cash2: Rc::from("%s no cash"),
+        do_not_buy: Rc::from("%s not buying"),
+        message_buy: Rc::from("%s That will be %d coins."),
+        message_sell: Rc::from("%s You get %d coins."),
+        temper1: 0,
+        bitvector: 0,
+        keeper: 0,
+        with_who: 0,
+        in_room: vec![100],
+        open1: 0,
+        close1: 23,
+        open2: 0,
+        close2: 23,
+        bank_account: 0,
+        lastsort: 0,
+        func: None,
+    });
+    crate::shops::assign_the_shopkeepers(&mut world.db);
+    let mut stock = Vec::new();
+    for _ in 0..2 {
+        let mut sword = ObjData {
+            item_number: -1,
+            name: Rc::from("training sword"),
+            short_description: Rc::from("a training sword"),
+            ..ObjData::default()
+        };
+        sword.set_in_room(NOWHERE);
+        sword.set_obj_type(ItemType::Weapon);
+        sword.set_obj_wear(WearFlags::TAKE);
+        sword.set_obj_weight(1);
+        sword.set_obj_cost(70);
+        let sword = world.objs.push(sword);
+        crate::handler::obj_to_char(world.objs.get_mut(sword), world.chars.get_mut(keeper));
+        stock.push(sword);
+    }
+    (world, keeper, stock)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn test_keeper_special(
+    _game: &mut Game,
+    _chars: &mut CharDepot,
+    _db: &mut DB,
+    _texts: &mut TextDepot,
+    _objs: &mut ObjDepot,
+    _chid: CharId,
+    _me: MeRef,
+    cmd: usize,
+    _argument: &str,
+) -> bool {
+    crate::interpreter::cmd_is(cmd, "buy")
+}
+
+#[test]
+fn assigning_shopkeeper_preserves_existing_special_procedure() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.db.mob_index[0].func = Some(test_keeper_special);
+    crate::shops::assign_the_shopkeepers(&mut world.db);
+    crate::shops::assign_the_shopkeepers(&mut world.db);
+
+    let listing = world.command("list");
+    assert!(listing.contains("a training sword"), "{listing:?}");
+    world.command("buy sword");
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    for id in stock {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn shopkeeper_trades_only_when_awake_in_a_configured_room() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.command("north");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+    let output = world.command("buy sword");
+    assert!(output.contains("cannot do that here"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(stock
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+
+    world.db.shop_index[0].in_room.push(101);
+    world.chars.get_mut(keeper).set_pos(Position::Sleeping);
+    let output = world.command("buy sword");
+    assert!(output.contains("cannot do that here"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(stock
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+
+    world.chars.get_mut(keeper).set_pos(Position::Standing);
+    let output = world.command("buy sword");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+}
+
+#[test]
+fn skilled_thief_cannot_steal_from_sleeping_shopkeeper() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_class(Class::Thief);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_skill(crate::spells::SKILL_STEAL, 100);
+    world.chars.get_mut(keeper).set_pos(Position::Sleeping);
+    let output = world.command("steal sword guard");
+    assert!(output.contains("Oops"), "{output:?}");
+    assert!(!output.contains("Got it"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    assert!(stock
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+    assert!(world.db.combat_list.is_empty());
+    world.chars.get_mut(keeper).set_pos(Position::Standing);
+    let output = world.command("list");
+    let row = output
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .expect("shop stock remains listed");
+    assert_eq!(row.split_whitespace().nth(1), Some("2"), "{output:?}");
+}
+
+#[test]
+fn awake_shopkeeper_stops_stealing_even_when_shop_is_closed() {
+    for (awake, closed) in [(true, false), (true, true), (false, false)] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        if !awake {
+            world.chars.get_mut(keeper).set_pos(Position::Sleeping);
+        }
+        if closed {
+            world.db.shop_index[0].open1 = 8;
+            world.db.shop_index[0].close1 = 12;
+            world.db.shop_index[0].open2 = 15;
+            world.db.shop_index[0].close2 = 18;
+            world.db.time_info.hours = 20;
+        }
+        let output = world.command("steal sword guard");
+        if awake {
+            assert!(output.contains("bloody thief"), "{output:?}");
+            assert!(!output.contains("You have no idea"), "{output:?}");
+        } else {
+            assert!(
+                output.contains("You have no idea how to do that"),
+                "{output:?}"
+            );
+            assert!(!output.contains("bloody thief"), "{output:?}");
+        }
+        assert_eq!(world.chars.get(world.player).get_gold(), 500);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        assert!(world.chars.get(world.player).carrying.is_empty());
+        assert!(stock
+            .iter()
+            .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+        assert!(world.db.combat_list.is_empty());
+    }
+}
+
+#[test]
+fn shared_keeper_damage_protection_uses_the_shop_in_its_room() {
+    for (second_room, first_fights, second_fights, allowed) in [
+        (false, true, false, true),
+        (false, false, true, false),
+        (true, false, true, true),
+        (true, true, false, false),
+    ] {
+        let (mut world, keeper, _) = shop_world_with_two_swords();
+        let (mut other_world, _, _) = shop_world_with_two_swords();
+        let mut second = other_world.db.shop_index.remove(0);
+        second.in_room = vec![101, NOWHERE];
+        if first_fights {
+            world.db.shop_index[0].bitvector |= crate::shops::WILL_START_FIGHT;
+        }
+        if second_fights {
+            second.bitvector |= crate::shops::WILL_START_FIGHT;
+        }
+        world.db.shop_index.push(second);
+        if second_room {
+            world.command("north");
+            world
+                .db
+                .char_from_room(&world.objs, world.chars.get_mut(keeper));
+            world
+                .db
+                .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+        }
+        let damage = world.game.damage(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            keeper,
+            10,
+            crate::spells::SKILL_BASH,
+        );
+        assert_eq!(
+            damage,
+            if allowed { 10 } else { 0 },
+            "second_room={second_room}, first_fights={first_fights}, second_fights={second_fights}"
+        );
+        assert_eq!(
+            world.chars.get(keeper).get_hit(),
+            if allowed { 990 } else { 1_000 }
+        );
+        assert_eq!(
+            world.chars.get(world.player).fighting_id(),
+            if allowed { Some(keeper) } else { None }
+        );
+    }
+}
+
+#[test]
+fn shared_keeper_damage_uses_first_shop_for_overlap_and_unconfigured_rooms() {
+    for (outside, first_fights, swapped) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, true, true),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        let (mut other_world, _, _) = shop_world_with_two_swords();
+        let mut second = other_world.db.shop_index.remove(0);
+        if first_fights {
+            world.db.shop_index[0].bitvector |= crate::shops::WILL_START_FIGHT;
+        } else {
+            second.bitvector |= crate::shops::WILL_START_FIGHT;
+        }
+        world.db.shop_index.push(second);
+        if swapped {
+            world.db.shop_index.swap(0, 1);
+        }
+        if outside {
+            world.command("north");
+            world
+                .db
+                .char_from_room(&world.objs, world.chars.get_mut(keeper));
+            world
+                .db
+                .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+            let output = world.command("buy sword");
+            assert!(output.contains("cannot do that here"), "{output:?}");
+            assert!(stock
+                .iter()
+                .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+        }
+        let allowed = first_fights != swapped;
+        let damage = world.game.damage(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            keeper,
+            10,
+            crate::spells::SKILL_BASH,
+        );
+        assert_eq!(
+            damage,
+            if allowed { 10 } else { 0 },
+            "outside={outside}, first_fights={first_fights}, swapped={swapped}"
+        );
+        assert_eq!(
+            world.chars.get(keeper).get_hit(),
+            if allowed { 990 } else { 1_000 }
+        );
+        assert_eq!(
+            world.chars.get(world.player).fighting_id(),
+            if allowed { Some(keeper) } else { None }
+        );
+    }
+}
+
+#[test]
+fn shopkeeper_damage_protection_respects_special_and_charm() {
+    for (case, protected) in [
+        ("protected", true),
+        ("fight", false),
+        ("charmed", false),
+        ("no special", false),
+        ("other special", false),
+    ] {
+        let (mut world, keeper, _) = shop_world_with_two_swords();
+        match case {
+            "fight" => world.db.shop_index[0].bitvector |= crate::shops::WILL_START_FIGHT,
+            "charmed" => world
+                .chars
+                .get_mut(keeper)
+                .set_aff_flags_bits(AffectFlags::CHARM),
+            "no special" => world.db.mob_index[0].func = None,
+            "other special" => world.db.mob_index[0].func = Some(test_keeper_special),
+            _ => {}
+        }
+        let damage = world.game.damage(
+            &mut world.chars,
+            &mut world.db,
+            &mut world.texts,
+            &mut world.objs,
+            world.player,
+            keeper,
+            10,
+            crate::spells::SKILL_BASH,
+        );
+        assert_eq!(damage, if protected { 0 } else { 10 }, "{case}");
+        assert_eq!(
+            world.chars.get(keeper).get_hit(),
+            if protected { 1_000 } else { 990 },
+            "{case}"
+        );
+        assert_eq!(
+            world.chars.get(world.player).fighting_id(),
+            if protected { None } else { Some(keeper) },
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn shop_with_rejected_message_templates_still_handles_transactions() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    world.db.shop_index[0].no_such_item1 = Rc::from("");
+    world.db.shop_index[0].message_buy = Rc::from("");
+    let output = world.command("buy helmet");
+    assert!(!output.contains("You now have"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(swords
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+    let output = world.command("buy sword");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+}
+
+#[test]
+fn shop_messages_render_literal_percent_and_placeholders() {
+    let (mut world, _, _) = shop_world_with_two_swords();
+    world.db.shop_index[0].no_such_item2 = Rc::from("%s absent, 100%% certain");
+    let missing = world.command("sell helmet");
+    assert!(missing.contains("absent, 100% certain"), "{missing:?}");
+    world.db.shop_index[0].message_buy = Rc::from("%s costs %d coins; 100%% fair; %%s literal");
+    let output = world.command("buy sword");
+    assert!(
+        output.contains("costs 70 coins; 100% fair; %s literal"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn invalid_shop_products_do_not_hide_valid_stock_or_crash_display() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    let mut prototype = ObjData {
+        item_number: 0,
+        name: Rc::from("training sword"),
+        short_description: Rc::from("a training sword"),
+        ..ObjData::default()
+    };
+    prototype.set_in_room(NOWHERE);
+    prototype.set_obj_type(ItemType::Weapon);
+    prototype.set_obj_wear(WearFlags::TAKE);
+    prototype.set_obj_weight(1);
+    prototype.set_obj_cost(70);
+    world.db.obj_proto.push(prototype);
+    world.db.obj_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    world.objs.get_mut(swords[0]).item_number = 0;
+    world.db.shop_index[0].producing = vec![999, -2, 0, NOTHING];
+    world.db.shop_index[0].type_ = vec![crate::shops::ShopBuyData {
+        type_: NOTHING as i32,
+        keywords: Rc::from(""),
+    }];
+    let details = world.command("show shops 1");
+    assert!(details.contains("<UNKNOWN> (rnum 999)"), "{details:?}");
+    assert!(details.contains("<UNKNOWN> (rnum -2)"), "{details:?}");
+    assert!(details.contains("a training sword (#1000)"), "{details:?}");
+    let listing = world.command("list");
+    assert!(
+        listing.contains("Unlimited") && listing.contains("a training sword"),
+        "{listing:?}"
+    );
+    assert_eq!(world.objs.get(swords[0]).carried_by, Some(keeper));
+}
+
+#[test]
+fn show_shop_details_handles_unknown_trade_types() {
+    let (mut world, _, _) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    world.db.shop_index[0].producing = vec![NOTHING];
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: 999,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: -2,
+            keywords: Rc::from("magic"),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    let output = world.command("show shops 1");
+    assert!(output.contains("<UNKNOWN> (#999) [all]"), "{output:?}");
+    assert!(output.contains("<UNKNOWN> (#-2) [magic]"), "{output:?}");
+}
+
+#[test]
+fn show_shops_handles_invalid_keeper_references() {
+    for keeper in [999, -2] {
+        let (mut world, _, _) = shop_world_with_two_swords();
+        world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+        world.db.shop_index[0].keeper = keeper;
+        world.db.shop_index[0].producing = vec![NOTHING];
+        world.db.shop_index[0].type_ = vec![crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        }];
+        let overview = world.command("show shops");
+        assert!(overview.contains("<UNKNOWN>"), "{overview:?}");
+        let details = world.command("show shops 1");
+        assert!(
+            details.contains(&format!("Shopkeeper: <UNKNOWN> (rnum {keeper})")),
+            "{details:?}"
+        );
+        assert!(details.contains("Customers:"), "{details:?}");
+    }
+}
+
+#[test]
+fn show_shop_details_distinguishes_missing_and_offline_keepers() {
+    let (mut world, keeper, _) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    world.db.mob_protos[0].player.name = Rc::from("guard");
+    world.db.shop_index[0].producing = vec![NOTHING];
+    world.db.shop_index[0].type_ = vec![crate::shops::ShopBuyData {
+        type_: NOTHING as i32,
+        keywords: Rc::from(""),
+    }];
+    world.db.shop_index[0].keeper = NOBODY;
+    let missing = world.command("show shops 1");
+    assert!(
+        missing.contains("Shopkeeper: <NONE>\r\nCustomers:"),
+        "{missing:?}"
+    );
+    world.db.shop_index[0].keeper = 0;
+    world.db.character_list.retain(|&id| id != keeper);
+    let offline = world.command("show shops 1");
+    assert!(offline.contains("Shopkeeper: guard (#1000)"), "{offline:?}");
+    assert!(!offline.contains("<NONE>"), "{offline:?}");
+    assert!(!offline.contains("Coins:"), "{offline:?}");
+    world.db.character_list.push(keeper);
+    world.db.shop_index[0].bank_account = 50;
+    let online = world.command("show shops 1");
+    assert!(online.contains("Shopkeeper: guard (#1000)"), "{online:?}");
+    assert!(online.contains("Total: 150"), "{online:?}");
+}
+
+#[test]
+fn show_shops_reports_configured_customers_and_stock() {
+    let (mut world, _, _) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    world.db.obj_index.push(IndexData {
+        vnum: 1000,
+        number: 0,
+        func: None,
+    });
+    world.db.obj_proto.push(ObjData {
+        item_number: 0,
+        short_description: Rc::from("a special sword"),
+        ..ObjData::default()
+    });
+    let shop = &mut world.db.shop_index[0];
+    shop.in_room = vec![100, 101, NOWHERE];
+    shop.producing = vec![0, NOTHING];
+    shop.type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from("magic"),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    shop.with_who = crate::shops::TRADE_NOEVIL | crate::shops::TRADE_NOTHIEF;
+    let overview = world.command("show shops");
+    assert!(overview.contains("G_NMC_W"), "{overview:?}");
+    let details = world.command("show shops 1");
+    assert!(
+        details.contains("Start room (#100)") && details.contains("North room (#101)"),
+        "{details:?}"
+    );
+    assert!(!details.contains("<UNKNOWN> (#-1)"), "{details:?}");
+    assert!(details.contains("a special sword (#1000)"), "{details:?}");
+    assert!(details.contains("WEAPON (#5) [magic]"), "{details:?}");
+    assert!(
+        details.contains("Good") && details.contains("Warrior"),
+        "{details:?}"
+    );
+    assert!(
+        !details.contains(", Evil") && !details.contains(", Thief"),
+        "{details:?}"
+    );
+}
+
+#[test]
+fn show_shops_handles_empty_and_terminated_shop_lists() {
+    for terminated in [false, true] {
+        let (mut world, _, _) = shop_world_with_two_swords();
+        world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+        let shop = &mut world.db.shop_index[0];
+        shop.keeper = NOBODY;
+        shop.in_room = if terminated { vec![NOWHERE] } else { vec![] };
+        shop.producing = if terminated { vec![NOTHING] } else { vec![] };
+        shop.type_ = if terminated {
+            vec![crate::shops::ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            }]
+        } else {
+            vec![]
+        };
+        let overview = world.command("show shops");
+        assert!(overview.contains("<NONE>"), "{overview:?}");
+        let details = world.command("show shops 1");
+        assert!(details.contains("None!"), "{details:?}");
+        assert!(details.contains("Nothing!"), "{details:?}");
+        assert!(!details.contains("<UNKNOWN> (#-1)"), "{details:?}");
+    }
+}
+
+#[test]
+fn show_shops_dot_selects_the_shop_in_the_current_room() {
+    let (mut world, _, _) = shop_world_with_two_swords();
+    let (mut other_world, _, _) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    world.db.shop_index[0].producing = vec![NOTHING];
+    world.db.shop_index[0].type_ = vec![crate::shops::ShopBuyData {
+        type_: NOTHING as i32,
+        keywords: Rc::from(""),
+    }];
+    let mut second_shop = other_world.db.shop_index.remove(0);
+    second_shop.vnum = 2;
+    second_shop.keeper = NOBODY;
+    second_shop.in_room = vec![101, NOWHERE];
+    second_shop.producing = vec![NOTHING];
+    second_shop.type_ = vec![crate::shops::ShopBuyData {
+        type_: NOTHING as i32,
+        keywords: Rc::from(""),
+    }];
+    world.db.shop_index.push(second_shop);
+    let first = world.command("show shops .");
+    assert!(first.contains("Vnum:       [    1]"), "{first:?}");
+    world.command("north");
+    let second = world.command("show shops .");
+    assert!(second.contains("Vnum:       [    2]"), "{second:?}");
+    world.db.world.push(room(102, "Not a shop"));
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(world.player));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, world.player, 2);
+    let missing = world.command("show shops .");
+    assert!(missing.contains("This isn't a shop!"), "{missing:?}");
+}
+
+#[test]
+fn show_shops_rejects_out_of_range_numbers_and_accepts_valid_shop() {
+    let (mut world, _, _) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_level(LVL_IMMORT);
+    world.db.shop_index[0].producing = vec![NOTHING];
+    world.db.shop_index[0].type_ = vec![crate::shops::ShopBuyData {
+        type_: NOTHING as i32,
+        keywords: Rc::from(""),
+    }];
+    for number in [
+        "0",
+        "-1",
+        "2",
+        "-2147483648",
+        "2147483647",
+        "999999999999999999999",
+    ] {
+        let output = world.command(&format!("show shops {number}"));
+        assert!(
+            output.contains("Illegal shop number."),
+            "{number}: {output:?}"
+        );
+    }
+    let output = world.command("show shops 1");
+    assert!(output.contains("Vnum:       [    1]"), "{output:?}");
+    assert!(output.contains("Rnum:"), "{output:?}");
+}
+
+#[test]
+fn shared_keeper_preserves_secondary_procedure_in_each_room() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let (mut other_world, _, _) = shop_world_with_two_swords();
+    let mut second = other_world.db.shop_index.remove(0);
+    second.in_room = vec![101, NOWHERE];
+    world.db.shop_index.push(second);
+    world.db.mob_index[0].func = Some(test_keeper_special);
+    crate::shops::assign_the_shopkeepers(&mut world.db);
+    crate::shops::assign_the_shopkeepers(&mut world.db);
+    world.command("north");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+    let listing = world.command("list");
+    assert!(listing.contains("a training sword"), "{listing:?}");
+    world.command("buy sword");
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(swords
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+}
+
+#[test]
+fn shared_keeper_uses_the_shop_configured_for_each_room() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let (mut other_world, _, _) = shop_world_with_two_swords();
+    let mut second = other_world.db.shop_index.remove(0);
+    second.vnum = 2;
+    second.in_room = vec![101, NOWHERE];
+    second.profit_buy = 2.0;
+    second.message_buy = Rc::from("%s second shop charges %d coins");
+    world.db.shop_index[0].message_buy = Rc::from("%s first shop charges %d coins");
+    world.db.shop_index.push(second);
+    world.db.shop_index[1].lastsort = 2;
+    let first = world.command("buy sword");
+    assert!(first.contains("first shop charges 70 coins"), "{first:?}");
+    assert_eq!(world.db.shop_index[1].lastsort, 0);
+    world.command("north");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+    let second = world.command("buy sword");
+    assert!(
+        second.contains("second shop charges 140 coins"),
+        "{second:?}"
+    );
+    assert_eq!(world.db.shop_index[0].lastsort, 0);
+    assert_eq!(world.chars.get(world.player).get_gold(), 290);
+    assert_eq!(world.chars.get(keeper).get_gold(), 310);
+    assert!(world.chars.get(keeper).carrying.is_empty());
+    for id in swords {
+        assert_eq!(world.objs.get(id).carried_by, Some(world.player));
+    }
+}
+
+#[test]
+fn shared_keeper_producing_shop_invalidates_other_shop_stock() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    for &id in &stock {
+        world.objs.get_mut(id).item_number = 0;
+    }
+    let mut prototype = ObjData {
+        item_number: 0,
+        name: Rc::from("training sword"),
+        short_description: Rc::from("a training sword"),
+        ..ObjData::default()
+    };
+    prototype.set_in_room(NOWHERE);
+    prototype.set_obj_type(ItemType::Weapon);
+    prototype.set_obj_wear(WearFlags::TAKE);
+    prototype.set_obj_weight(1);
+    prototype.set_obj_cost(70);
+    world.db.obj_proto.push(prototype);
+    world.db.obj_index.push(IndexData {
+        vnum: 1000,
+        number: 2,
+        func: None,
+    });
+    let (mut other_world, _, _) = shop_world_with_two_swords();
+    let mut second = other_world.db.shop_index.remove(0);
+    second.in_room = vec![101, NOWHERE];
+    second.producing = vec![0];
+    world.db.shop_index.push(second);
+
+    let first = world.command("list");
+    let row = first
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .unwrap();
+    assert_eq!(row.split_whitespace().nth(1), Some("2"), "{first:?}");
+    assert_eq!(world.db.shop_index[0].lastsort, 2);
+    world.command("north");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+    let second = world.command("list");
+    assert!(second.contains("Unlimited"), "{second:?}");
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+    assert_eq!(world.db.shop_index[0].lastsort, 0);
+    assert_eq!(world.db.obj_index[0].number, 1);
+
+    world.command("south");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 0);
+    let first = world.command("list");
+    let row = first
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .unwrap();
+    assert_eq!(row.split_whitespace().nth(1), Some("1"), "{first:?}");
+    assert_eq!(world.db.shop_index[0].lastsort, 1);
+    let purchase = world.command("buy sword");
+    assert!(
+        purchase.contains("You now have a training sword"),
+        "{purchase:?}"
+    );
+    assert!(world.chars.get(keeper).carrying.is_empty());
+}
+
+#[test]
+fn shared_keeper_invalidates_stock_after_sales_and_keeper_commands() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let (mut other_world, _, _) = shop_world_with_two_swords();
+    let mut second = other_world.db.shop_index.remove(0);
+    second.in_room = vec![101, NOWHERE];
+    second.type_ = vec![crate::shops::ShopBuyData {
+        type_: ItemType::Weapon as i32,
+        keywords: Rc::from(""),
+    }];
+    world.db.shop_index.push(second);
+    let (mut third_world, _, _) = shop_world_with_two_swords();
+    let mut unrelated = third_world.db.shop_index.remove(0);
+    unrelated.keeper = 99;
+    unrelated.lastsort = 7;
+    world.db.shop_index.push(unrelated);
+
+    world.command("buy sword");
+    world.command("list");
+    assert_eq!(world.db.shop_index[0].lastsort, 1);
+    world.command("north");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 1);
+    world.command("list");
+    assert_eq!(world.db.shop_index[1].lastsort, 1);
+    let sold = world.command("sell sword");
+    assert!(sold.contains("You get 35 coins"), "{sold:?}");
+    assert_eq!(world.db.shop_index[0].lastsort, 0);
+    assert_eq!(world.db.shop_index[1].lastsort, 2);
+    assert_eq!(world.db.shop_index[2].lastsort, 7);
+    assert!(swords
+        .iter()
+        .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+    assert_eq!(world.chars.get(world.player).get_gold(), 465);
+    assert_eq!(world.chars.get(keeper).get_gold(), 135);
+
+    world.command("south");
+    world
+        .db
+        .char_from_room(&world.objs, world.chars.get_mut(keeper));
+    world
+        .db
+        .char_to_room(&mut world.chars, &world.objs, keeper, 0);
+    let listing = world.command("list");
+    let row = listing
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .unwrap();
+    assert_eq!(row.split_whitespace().nth(1), Some("2"), "{listing:?}");
+    assert_eq!(world.db.shop_index[0].lastsort, 2);
+    assert_eq!(world.db.shop_index[1].lastsort, 2);
+    command_interpreter(
+        &mut world.game,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        keeper,
+        "drop sword",
+    );
+    assert_eq!(world.db.shop_index[0].lastsort, 0);
+    assert_eq!(world.db.shop_index[1].lastsort, 0);
+    assert_eq!(world.db.shop_index[2].lastsort, 7);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+    let listing = world.command("list");
+    let row = listing
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .unwrap();
+    assert_eq!(row.split_whitespace().nth(1), Some("1"), "{listing:?}");
+}
+
+#[test]
+fn shared_keeper_uses_the_first_registered_shop_in_the_same_room() {
+    for swapped in [false, true] {
+        let (mut world, keeper, swords) = shop_world_with_two_swords();
+        let (mut other_world, _, _) = shop_world_with_two_swords();
+        let mut second = other_world.db.shop_index.remove(0);
+        second.vnum = 2;
+        second.profit_buy = 2.0;
+        second.message_buy = Rc::from("%s second shop charges %d coins");
+        world.db.shop_index[0].message_buy = Rc::from("%s first shop charges %d coins");
+        world.db.shop_index.push(second);
+        if swapped {
+            world.db.shop_index.swap(0, 1);
+        }
+        let output = world.command("buy sword");
+        let (message, price) = if swapped {
+            ("second shop charges 140 coins", 140)
+        } else {
+            ("first shop charges 70 coins", 70)
+        };
+        assert!(output.contains(message), "{output:?}");
+        assert_eq!(world.chars.get(world.player).get_gold(), 500 - price);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100 + price);
+        assert_eq!(
+            swords
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+                .count(),
+            1
+        );
+        assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+    }
+}
+
+#[test]
+fn shop_uses_its_own_purchase_and_missing_item_messages() {
+    let (mut world, keeper, _) = shop_world_with_two_swords();
+    let (mut other_world, _, _) = shop_world_with_two_swords();
+    let mut other_shop = other_world.db.shop_index.remove(0);
+    other_shop.keeper = NOBODY;
+    other_shop.message_buy = Rc::from("%s first shop charges %d coins");
+    other_shop.no_such_item2 = Rc::from("%s first shop cannot find that");
+    world.db.shop_index[0].message_buy = Rc::from("%s second shop charges %d coins");
+    world.db.shop_index[0].no_such_item2 = Rc::from("%s second shop cannot find that");
+    world.db.shop_index.insert(0, other_shop);
+
+    let missing = world.command("sell helmet");
+    assert!(
+        missing.contains("second shop cannot find that"),
+        "{missing:?}"
+    );
+    let purchase = world.command("buy sword");
+    assert!(
+        purchase.contains("second shop charges 70 coins"),
+        "{purchase:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+}
+
+#[test]
+fn purchase_confirmation_names_bought_item_when_player_already_carries_another() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let mut apple = ObjData {
+        item_number: -1,
+        name: Rc::from("red apple"),
+        short_description: Rc::from("a red apple"),
+        ..ObjData::default()
+    };
+    apple.set_in_room(NOWHERE);
+    apple.set_obj_weight(1);
+    let apple = world.objs.push(apple);
+    crate::handler::obj_to_char(world.objs.get_mut(apple), world.chars.get_mut(world.player));
+
+    let output = world.command("buy 2 sword");
+    assert!(
+        output.contains("You now have a training sword (x 2)."),
+        "{output:?}"
+    );
+    assert_eq!(world.objs.get(apple).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_gold(), 360);
+    assert_eq!(world.chars.get(keeper).get_gold(), 240);
+    for id in swords {
+        assert_eq!(world.objs.get(id).carried_by, Some(world.player));
+    }
+}
+
+#[test]
+fn buying_two_items_transfers_stock_and_gold_through_the_shopkeeper() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    let output = world.command("buy 2 sword");
+
+    assert!(
+        output.contains("You now have a training sword (x 2)"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 360);
+    assert_eq!(world.chars.get(keeper).get_gold(), 240);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 2);
+    assert_eq!(world.chars.get(world.player).is_carrying_w(), 2);
+    assert!(world.chars.get(keeper).carrying.is_empty());
+    for item in stock {
+        assert!(world.chars.get(world.player).carrying.contains(&item));
+        assert_eq!(world.objs.get(item).carried_by, Some(world.player));
+        assert_eq!(world.objs.get(item).in_room(), NOWHERE);
+    }
+}
+
+#[test]
+fn filtered_shop_list_includes_matching_final_group() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    let output = world.command("list sword");
+    assert!(output.contains("a training sword"), "{output:?}");
+    assert!(!output.contains("none of those are for sale"), "{output:?}");
+    let output = world.command("list helmet");
+    assert!(output.contains("none of those are for sale"), "{output:?}");
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    assert_eq!(world.chars.get(world.player).get_gold(), 500);
+    for id in stock {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn shopkeeper_command_invalidates_stock_sort_before_inventory_changes() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.command("list");
+    assert_eq!(world.db.shop_index[0].lastsort, 2);
+    command_interpreter(
+        &mut world.game,
+        &mut world.db,
+        &mut world.chars,
+        &mut world.texts,
+        &mut world.objs,
+        keeper,
+        "drop sword",
+    );
+    assert_eq!(world.db.shop_index[0].lastsort, 0);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+    let dropped = *stock
+        .iter()
+        .find(|&&id| world.objs.get(id).in_room() == 0)
+        .expect("dropped sword");
+    assert!(world.db.world[0].contents.contains(&dropped));
+    let listing = world.command("list");
+    let row = listing
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .expect("remaining sword listed");
+    assert_eq!(row.split_whitespace().nth(1), Some("1"), "{listing:?}");
+    assert_eq!(world.db.shop_index[0].lastsort, 1);
+    let output = world.command("buy sword");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.objs.get(dropped).in_room(), 0);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+    assert!(world.chars.get(keeper).carrying.is_empty());
+}
+
+#[test]
+fn shop_regroups_stock_after_item_extraction_and_replacement() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let mut helmet = ObjData {
+        item_number: -1,
+        name: Rc::from("iron helmet"),
+        short_description: Rc::from("an iron helmet"),
+        ..ObjData::default()
+    };
+    helmet.set_in_room(NOWHERE);
+    helmet.set_obj_type(ItemType::Armor);
+    helmet.set_obj_wear(WearFlags::TAKE);
+    helmet.set_obj_weight(1);
+    helmet.set_obj_cost(120);
+    let helmet = world.objs.push(helmet);
+    crate::handler::obj_to_char(world.objs.get_mut(helmet), world.chars.get_mut(keeper));
+    world.command("list");
+    assert_eq!(world.db.shop_index[0].lastsort, 3);
+    world
+        .db
+        .extract_obj(&mut world.chars, &mut world.objs, swords[0]);
+    let mut replacement = ObjData {
+        item_number: -1,
+        name: Rc::from("training sword"),
+        short_description: Rc::from("a training sword"),
+        ..ObjData::default()
+    };
+    replacement.set_in_room(NOWHERE);
+    replacement.set_obj_type(ItemType::Weapon);
+    replacement.set_obj_wear(WearFlags::TAKE);
+    replacement.set_obj_weight(1);
+    replacement.set_obj_cost(70);
+    let replacement = world.objs.push(replacement);
+    crate::handler::obj_to_char(world.objs.get_mut(replacement), world.chars.get_mut(keeper));
+    let listing = world.command("list");
+    let rows: Vec<_> = listing
+        .lines()
+        .filter(|line| line.contains("a training sword"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{listing:?}");
+    assert_eq!(rows[0].split_whitespace().nth(1), Some("2"), "{listing:?}");
+    let output = world.command("buy 2 sword");
+    assert!(
+        output.contains("You now have a training sword (x 2)"),
+        "{output:?}"
+    );
+    assert_eq!(world.objs.get(swords[1]).carried_by, Some(world.player));
+    assert_eq!(world.objs.get(replacement).carried_by, Some(world.player));
+    assert_eq!(world.objs.get(helmet).carried_by, Some(keeper));
+    assert_eq!(world.chars.get(world.player).get_gold(), 360);
+    assert_eq!(world.chars.get(keeper).get_gold(), 240);
+}
+
+#[test]
+fn shop_skips_worthless_stock_without_breaking_later_listings() {
+    for (command, removes_worthless) in [("buy sword", true), ("buy #1", false)] {
+        let (mut world, keeper, swords) = shop_world_with_two_swords();
+        world.objs.get_mut(swords[0]).set_obj_cost(0);
+        let mut helmet = ObjData {
+            item_number: -1,
+            name: Rc::from("iron helmet"),
+            short_description: Rc::from("an iron helmet"),
+            ..ObjData::default()
+        };
+        helmet.set_in_room(NOWHERE);
+        helmet.set_obj_type(ItemType::Armor);
+        helmet.set_obj_wear(WearFlags::TAKE);
+        helmet.set_obj_weight(1);
+        helmet.set_obj_cost(120);
+        let helmet = world.objs.push(helmet);
+        crate::handler::obj_to_char(world.objs.get_mut(helmet), world.chars.get_mut(keeper));
+        let listing = world.command("list");
+        let rows: Vec<_> = listing
+            .lines()
+            .filter(|line| line.contains("a training sword"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{listing:?}");
+        assert_eq!(rows[0].split_whitespace().nth(1), Some("1"), "{listing:?}");
+        let output = world.command(command);
+        assert!(
+            output.contains("You now have a training sword"),
+            "{command}: {output:?}"
+        );
+        assert_eq!(world.objs.get(swords[1]).carried_by, Some(world.player));
+        assert_eq!(world.chars.get(world.player).get_gold(), 430);
+        assert_eq!(world.chars.get(keeper).get_gold(), 170);
+        assert_eq!(
+            world.chars.get(keeper).is_carrying_n(),
+            if removes_worthless { 1 } else { 2 }
+        );
+        assert!(world.db.shop_index[0].lastsort >= 0);
+        let listing = world.command("list");
+        assert!(listing.contains("an iron helmet"), "{listing:?}");
+        assert!(!listing.contains("a training sword"), "{listing:?}");
+        assert_eq!(world.objs.get(helmet).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn shop_groups_new_stock_with_existing_items_after_sorting() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.command("list");
+    let mut helmet = ObjData {
+        item_number: -1,
+        name: Rc::from("iron helmet"),
+        short_description: Rc::from("an iron helmet"),
+        ..ObjData::default()
+    };
+    helmet.set_in_room(NOWHERE);
+    helmet.set_obj_type(ItemType::Armor);
+    helmet.set_obj_wear(WearFlags::TAKE);
+    helmet.set_obj_weight(1);
+    helmet.set_obj_cost(120);
+    let helmet = world.objs.push(helmet);
+    crate::handler::obj_to_char(world.objs.get_mut(helmet), world.chars.get_mut(keeper));
+    world.command("list");
+    let mut new_sword = ObjData {
+        item_number: -1,
+        name: Rc::from("training sword"),
+        short_description: Rc::from("a training sword"),
+        ..ObjData::default()
+    };
+    new_sword.set_in_room(NOWHERE);
+    new_sword.set_obj_type(ItemType::Weapon);
+    new_sword.set_obj_wear(WearFlags::TAKE);
+    new_sword.set_obj_weight(1);
+    new_sword.set_obj_cost(70);
+    let new_sword = world.objs.push(new_sword);
+    crate::handler::obj_to_char(world.objs.get_mut(new_sword), world.chars.get_mut(keeper));
+
+    let listing = world.command("list");
+    let sword_rows: Vec<_> = listing
+        .lines()
+        .filter(|line| line.contains("a training sword"))
+        .collect();
+    assert_eq!(sword_rows.len(), 1, "{listing:?}");
+    assert_eq!(
+        sword_rows[0].split_whitespace().nth(1),
+        Some("3"),
+        "{listing:?}"
+    );
+    assert_eq!(
+        listing
+            .lines()
+            .filter(|line| line.contains("an iron helmet"))
+            .count(),
+        1,
+        "{listing:?}"
+    );
+    let output = world.command("buy 3 sword");
+    assert!(
+        output.contains("You now have a training sword (x 3)"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 290);
+    assert_eq!(world.chars.get(keeper).get_gold(), 310);
+    assert_eq!(world.objs.get(helmet).carried_by, Some(keeper));
+    for id in stock.into_iter().chain([new_sword]) {
+        assert_eq!(world.objs.get(id).carried_by, Some(world.player));
+    }
+}
+
+#[test]
+fn filtered_shop_listing_keeps_global_numbers_for_multiple_groups() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let mut helmet = ObjData {
+        item_number: -1,
+        name: Rc::from("iron helmet"),
+        short_description: Rc::from("an iron helmet"),
+        ..ObjData::default()
+    };
+    helmet.set_in_room(NOWHERE);
+    helmet.set_obj_type(ItemType::Armor);
+    helmet.set_obj_wear(WearFlags::TAKE);
+    helmet.set_obj_weight(1);
+    helmet.set_obj_cost(120);
+    let helmet = world.objs.push(helmet);
+    crate::handler::obj_to_char(world.objs.get_mut(helmet), world.chars.get_mut(keeper));
+
+    let sword_listing = world.command("list sword");
+    let sword_row = sword_listing
+        .lines()
+        .find(|line| line.contains("a training sword"))
+        .expect("matching sword");
+    assert_eq!(
+        sword_row.split_whitespace().next(),
+        Some("1)"),
+        "{sword_listing:?}"
+    );
+    assert!(
+        !sword_listing.contains("an iron helmet"),
+        "{sword_listing:?}"
+    );
+    let helmet_listing = world.command("list helmet");
+    let helmet_row = helmet_listing
+        .lines()
+        .find(|line| line.contains("an iron helmet"))
+        .expect("matching helmet");
+    assert_eq!(
+        helmet_row.split_whitespace().next(),
+        Some("2)"),
+        "{helmet_listing:?}"
+    );
+    assert!(
+        !helmet_listing.contains("a training sword"),
+        "{helmet_listing:?}"
+    );
+    let missing = world.command("list shield");
+    assert!(
+        missing.contains("none of those are for sale"),
+        "{missing:?}"
+    );
+    let output = world.command("buy #2");
+    assert!(output.contains("You now have an iron helmet"), "{output:?}");
+    assert_eq!(world.objs.get(helmet).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_gold(), 380);
+    assert_eq!(world.chars.get(keeper).get_gold(), 220);
+    for id in swords {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn shop_lists_drink_contents_and_remaining_wand_or_staff_charges() {
+    for (item_type, value1, value2, expected, unexpected) in [
+        (
+            ItemType::Drinkcon,
+            1,
+            2,
+            "a test item of wine",
+            "partially used",
+        ),
+        (ItemType::Drinkcon, 0, 2, "a test item", "of wine"),
+        (
+            ItemType::Wand,
+            5,
+            2,
+            "a test item (partially used)",
+            "of wine",
+        ),
+        (ItemType::Wand, 5, 5, "a test item", "partially used"),
+        (
+            ItemType::Staff,
+            5,
+            2,
+            "a test item (partially used)",
+            "of wine",
+        ),
+        (ItemType::Staff, 5, 5, "a test item", "partially used"),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        for &id in &stock {
+            let item = world.objs.get_mut(id);
+            item.name = Rc::from("test item");
+            item.short_description = Rc::from("a test item");
+            item.set_obj_type(item_type);
+            item.set_obj_val(1, value1);
+            item.set_obj_val(2, value2);
+        }
+        let listing = world.command("list");
+        assert!(listing.contains(expected), "{listing:?}");
+        assert!(!listing.contains(unexpected), "{listing:?}");
+        let output = world.command("buy #1");
+        assert!(output.contains("You now have a test item"), "{output:?}");
+        let bought = world.chars.get(world.player).carrying[0];
+        assert!(stock.contains(&bought));
+        assert_eq!(
+            (
+                world.objs.get(bought).get_obj_val(1),
+                world.objs.get(bought).get_obj_val(2)
+            ),
+            (value1, value2)
+        );
+        assert_eq!(world.chars.get(world.player).get_gold(), 430);
+        assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    }
+}
+
+#[test]
+fn shop_can_buy_nth_distinct_item_matching_a_name() {
+    for (command, quantity) in [("buy 2.sword", 1), ("buy 2 2.sword", 2)] {
+        let (mut world, keeper, swords) = shop_world_with_two_swords();
+        let mut special = ObjData {
+            item_number: -1,
+            name: Rc::from("special sword"),
+            short_description: Rc::from("a special sword"),
+            ..ObjData::default()
+        };
+        special.set_in_room(NOWHERE);
+        special.set_obj_type(ItemType::Weapon);
+        special.set_obj_wear(WearFlags::TAKE);
+        special.set_obj_weight(1);
+        special.set_obj_cost(90);
+        let special = world.objs.push(special);
+        crate::handler::obj_to_char(world.objs.get_mut(special), world.chars.get_mut(keeper));
+        let output = world.command("buy 0.sword");
+        assert!(output.contains("no such item"), "{output:?}");
+        let output = world.command(command);
+        assert!(
+            output.contains("You now have a special sword"),
+            "{command}: {output:?}"
+        );
+        if quantity == 2 {
+            assert!(output.contains("I only have 1 to sell you."), "{output:?}");
+        }
+        assert_eq!(world.objs.get(special).carried_by, Some(world.player));
+        assert_eq!(world.chars.get(world.player).get_gold(), 410);
+        assert_eq!(world.chars.get(keeper).get_gold(), 190);
+        for id in swords {
+            assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+        }
+    }
+}
+
+#[test]
+fn shop_listing_numbers_select_distinct_groups_after_duplicates() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    let mut helmet = ObjData {
+        item_number: -1,
+        name: Rc::from("iron helmet"),
+        short_description: Rc::from("an iron helmet"),
+        ..ObjData::default()
+    };
+    helmet.set_in_room(NOWHERE);
+    helmet.set_obj_type(ItemType::Armor);
+    helmet.set_obj_wear(WearFlags::TAKE);
+    helmet.set_obj_weight(1);
+    helmet.set_obj_cost(120);
+    let helmet = world.objs.push(helmet);
+    crate::handler::obj_to_char(world.objs.get_mut(helmet), world.chars.get_mut(keeper));
+
+    let listing = world.command("list");
+    let rows: Vec<_> = listing
+        .lines()
+        .filter(|line| line.contains("a training sword") || line.contains("an iron helmet"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{listing:?}");
+    let sword_row = rows
+        .iter()
+        .find(|line| line.contains("a training sword"))
+        .unwrap();
+    assert_eq!(
+        sword_row.split_whitespace().nth(1),
+        Some("2"),
+        "{listing:?}"
+    );
+    let helmet_row = rows
+        .iter()
+        .find(|line| line.contains("an iron helmet"))
+        .unwrap();
+    let number: usize = helmet_row
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_end_matches(')')
+        .parse()
+        .unwrap();
+    assert_eq!(number, 2, "{listing:?}");
+    let output = world.command(&format!("buy #{number}"));
+    assert!(
+        output.contains("You now have an iron helmet"),
+        "{listing:?} {output:?}"
+    );
+    assert_eq!(world.objs.get(helmet).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_gold(), 380);
+    assert_eq!(world.chars.get(keeper).get_gold(), 220);
+    for id in swords {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn buying_by_shop_listing_number_transfers_items_and_gold() {
+    for (command, quantity) in [("buy #1", 1), ("buy 1", 1), ("buy 2 1", 2)] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        let output = world.command(command);
+
+        assert!(
+            output.contains("You now have a training sword"),
+            "{command}: {output:?}"
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_gold(),
+            500 - 70 * quantity
+        );
+        assert_eq!(world.chars.get(keeper).get_gold(), 100 + 70 * quantity);
+        assert_eq!(
+            world.chars.get(world.player).is_carrying_n(),
+            quantity as u8
+        );
+        assert_eq!(
+            world.chars.get(keeper).is_carrying_n(),
+            (2 - quantity) as u8
+        );
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+                .count(),
+            quantity as usize
+        );
+    }
+}
+
+#[test]
+fn shop_rejects_nonpositive_transaction_quantities_without_moving_stock() {
+    for (command, message) in [
+        (
+            "buy -1 sword",
+            "A negative amount?  Try selling me something.",
+        ),
+        ("buy 0 sword", "What do you want to buy??"),
+        ("sell -1 sword", "A negative amount?  Try buying something."),
+        ("sell 0 sword", "What do you want to sell??"),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        let output = world.command(command);
+        assert!(output.contains(message), "{command}: {output:?}");
+        assert_eq!(world.chars.get(world.player).get_gold(), 500);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        assert!(world.chars.get(world.player).carrying.is_empty());
+        for id in stock {
+            assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+        }
+    }
+}
+
+#[test]
+fn shop_purchase_stops_when_matching_stock_runs_out_or_changes() {
+    for different_item_remains in [false, true] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        let alternate = if different_item_remains {
+            let mut item = ObjData {
+                item_number: -1,
+                name: Rc::from("training sword"),
+                short_description: Rc::from("a costly training sword"),
+                ..ObjData::default()
+            };
+            item.set_in_room(NOWHERE);
+            item.set_obj_type(ItemType::Weapon);
+            item.set_obj_wear(WearFlags::TAKE);
+            item.set_obj_weight(1);
+            item.set_obj_cost(90);
+            let id = world.objs.push(item);
+            crate::handler::obj_to_char(world.objs.get_mut(id), world.chars.get_mut(keeper));
+            Some(id)
+        } else {
+            None
+        };
+        let output = world.command("buy 3 sword");
+        assert!(output.contains("I only have 2 to sell you."), "{output:?}");
+        assert!(
+            output.contains("You now have a training sword (x 2)."),
+            "{output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_gold(), 360);
+        assert_eq!(world.chars.get(keeper).get_gold(), 240);
+        assert_eq!(world.chars.get(world.player).is_carrying_n(), 2);
+        assert_eq!(
+            world.chars.get(keeper).is_carrying_n(),
+            u8::from(different_item_remains)
+        );
+        for id in stock {
+            assert_eq!(world.objs.get(id).carried_by, Some(world.player));
+        }
+        if let Some(id) = alternate {
+            assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+        }
+    }
+}
+
+#[test]
+fn shopkeeper_requires_visibility_of_invisible_customer() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::INVISIBLE);
+    for command in ["list", "buy sword"] {
+        let output = world.command(command);
+        assert!(
+            output.contains(crate::shops::MSG_NO_SEE_CHAR),
+            "{command}: {output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_gold(), 500);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        assert!(world.chars.get(world.player).carrying.is_empty());
+        assert!(stock
+            .iter()
+            .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+    }
+    world
+        .chars
+        .get_mut(keeper)
+        .set_aff_flags_bits(AffectFlags::DETECT_INVIS);
+    let listing = world.command("list");
+    assert!(listing.contains("a training sword"), "{listing:?}");
+    let output = world.command("buy sword");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+}
+
+#[test]
+fn shop_transactions_require_customer_to_see_invisible_items() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    for &id in &stock {
+        world
+            .objs
+            .get_mut(id)
+            .set_obj_extra_bit(ExtraFlags::INVISIBLE);
+    }
+    let listing = world.command("list");
+    assert!(listing.contains("nothing for sale"), "{listing:?}");
+    for command in ["buy sword", "buy #1"] {
+        let output = world.command(command);
+        assert!(output.contains("no such item"), "{command}: {output:?}");
+        assert_eq!(world.chars.get(world.player).get_gold(), 500);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        assert!(stock
+            .iter()
+            .all(|&id| world.objs.get(id).carried_by == Some(keeper)));
+    }
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::DETECT_INVIS);
+    let listing = world.command("list");
+    assert!(listing.contains("a training sword"), "{listing:?}");
+    let output = world.command("buy #1");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    let bought = world.chars.get(world.player).carrying[0];
+    assert!(stock.contains(&bought));
+    world
+        .chars
+        .get_mut(world.player)
+        .remove_aff_flags(AffectFlags::DETECT_INVIS);
+    let output = world.command("sell sword");
+    assert!(output.contains("no such item"), "{output:?}");
+    assert_eq!(world.objs.get(bought).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    world
+        .chars
+        .get_mut(world.player)
+        .set_aff_flags_bits(AffectFlags::DETECT_INVIS);
+    let output = world.command("sell sword");
+    assert!(output.contains("You get 35 coins"), "{output:?}");
+    assert_eq!(world.objs.get(bought).carried_by, Some(keeper));
+    assert_eq!(world.chars.get(world.player).get_gold(), 465);
+    assert_eq!(world.chars.get(keeper).get_gold(), 135);
+}
+
+#[test]
+fn god_shop_purchases_bypass_trade_restrictions_and_do_not_move_gold() {
+    for (level, is_god) in [(LVL_IMMORT, false), (LVL_GOD, true)] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        world.chars.get_mut(world.player).set_level(level);
+        world.chars.get_mut(world.player).set_alignment(0);
+        world.chars.get_mut(world.player).set_class(Class::Warrior);
+        world.chars.get_mut(world.player).set_gold(0);
+        world.db.shop_index[0].with_who =
+            crate::shops::TRADE_NONEUTRAL | crate::shops::TRADE_NOWARRIOR;
+        let output = world.command("buy 2 sword");
+        if is_god {
+            assert!(
+                output.contains("You now have a training sword (x 2)"),
+                "{output:?}"
+            );
+            assert_eq!(world.chars.get(world.player).is_carrying_n(), 2);
+            assert_eq!(world.chars.get(keeper).is_carrying_n(), 0);
+        } else {
+            assert!(
+                output.contains(crate::shops::MSG_NO_SELL_ALIGN),
+                "{output:?}"
+            );
+            assert!(world.chars.get(world.player).carrying.is_empty());
+            assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+        }
+        assert_eq!(world.chars.get(world.player).get_gold(), 0);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        for id in stock {
+            assert_eq!(
+                world.objs.get(id).carried_by,
+                Some(if is_god { world.player } else { keeper })
+            );
+        }
+    }
+}
+
+#[test]
+fn shop_trade_restrictions_reject_matching_alignment_and_class() {
+    for (flag, alignment, class, refusal) in [
+        (
+            crate::shops::TRADE_NOGOOD,
+            350,
+            Class::Warrior,
+            crate::shops::MSG_NO_SELL_ALIGN,
+        ),
+        (
+            crate::shops::TRADE_NOEVIL,
+            -350,
+            Class::Warrior,
+            crate::shops::MSG_NO_SELL_ALIGN,
+        ),
+        (
+            crate::shops::TRADE_NONEUTRAL,
+            0,
+            Class::Warrior,
+            crate::shops::MSG_NO_SELL_ALIGN,
+        ),
+        (
+            crate::shops::TRADE_NOMAGIC_USER,
+            0,
+            Class::MagicUser,
+            crate::shops::MSG_NO_SELL_CLASS,
+        ),
+        (
+            crate::shops::TRADE_NOCLERIC,
+            0,
+            Class::Cleric,
+            crate::shops::MSG_NO_SELL_CLASS,
+        ),
+        (
+            crate::shops::TRADE_NOTHIEF,
+            0,
+            Class::Thief,
+            crate::shops::MSG_NO_SELL_CLASS,
+        ),
+        (
+            crate::shops::TRADE_NOWARRIOR,
+            0,
+            Class::Warrior,
+            crate::shops::MSG_NO_SELL_CLASS,
+        ),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        world.chars.get_mut(world.player).set_alignment(alignment);
+        world.chars.get_mut(world.player).set_class(class);
+        world.chars.get_mut(keeper).set_class(class);
+        let npc = world.chars.get(keeper);
+        assert!(!npc.is_magic_user() && !npc.is_cleric() && !npc.is_thief() && !npc.is_warrior());
+        world.db.shop_index[0].with_who = flag;
+        let output = world.command("buy sword");
+        assert!(output.contains(refusal), "flag {flag}: {output:?}");
+        assert_eq!(world.chars.get(world.player).get_gold(), 500);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        assert!(world.chars.get(world.player).carrying.is_empty());
+        for &id in &stock {
+            assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+        }
+        world.db.shop_index[0].with_who = 0;
+        let output = world.command("buy sword");
+        assert!(
+            output.contains("You now have a training sword"),
+            "flag {flag}: {output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_gold(), 430);
+        assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    }
+}
+
+#[test]
+fn shop_purchase_respects_item_count_and_weight_limits() {
+    for (limit, space, expected_message) in [
+        ("count", 0, "You can't carry any more items."),
+        ("count", 1, "You can only hold 1."),
+        ("weight", 0, "You can't carry that much weight."),
+        ("weight", 1, "You can only carry 1."),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        let count = if limit == "count" {
+            world.chars.get(world.player).can_carry_n() - space
+        } else {
+            1
+        };
+        let weight = if limit == "weight" {
+            i32::from(world.chars.get(world.player).can_carry_w()) - space
+        } else {
+            0
+        };
+        for _ in 0..count {
+            let mut item = ObjData {
+                name: Rc::from("baggage"),
+                short_description: Rc::from("some baggage"),
+                ..ObjData::default()
+            };
+            item.set_in_room(NOWHERE);
+            item.set_obj_weight(weight);
+            let id = world.objs.push(item);
+            crate::handler::obj_to_char(world.objs.get_mut(id), world.chars.get_mut(world.player));
+        }
+        let output = world.command("buy 2 sword");
+        assert!(
+            output.contains(expected_message),
+            "{limit} {space}: {output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_gold(), 500 - 70 * space);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100 + 70 * space);
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+                .count(),
+            space as usize
+        );
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(keeper))
+                .count(),
+            (2 - space) as usize
+        );
+    }
+}
+
+#[test]
+fn shop_sells_only_the_quantity_the_player_can_afford() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_gold(70);
+
+    let output = world.command("buy 2 sword");
+
+    assert!(output.contains("You can only afford 1"), "{output:?}");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 0);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+    assert_eq!(
+        stock
+            .iter()
+            .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+            .count(),
+        1
+    );
+    assert_eq!(
+        stock
+            .iter()
+            .filter(|&&id| world.objs.get(id).carried_by == Some(keeper))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn shopkeeper_reacts_to_unaffordable_purchase_without_transferring_stock() {
+    for temper in [0, 1, 2] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        world.db.shop_index[0].temper1 = temper;
+        world.chars.get_mut(world.player).set_gold(0);
+        let output = world.command("buy sword");
+        assert!(output.contains("no cash"), "temper {temper}: {output:?}");
+        if temper == 1 {
+            assert!(output.contains("smokes on his joint."), "{output:?}");
+        }
+        assert_eq!(world.chars.get(world.player).get_gold(), 0);
+        assert_eq!(world.chars.get(keeper).get_gold(), 100);
+        assert!(world.chars.get(world.player).carrying.is_empty());
+        for id in stock {
+            assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+        }
+    }
+}
+
+#[test]
+fn shop_rejects_purchase_when_player_cannot_afford_one_item() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.chars.get_mut(world.player).set_gold(0);
+
+    let output = world.command("buy sword");
+
+    assert!(output.contains("no cash"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), 0);
+    assert_eq!(world.chars.get(keeper).get_gold(), 100);
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    for id in stock {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn producing_shop_replenishes_purchases_and_absorbs_returned_stock() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    crate::handler::obj_from_char(&mut world.chars, world.objs.get_mut(stock[1]));
+    world.objs.get_mut(stock[0]).item_number = 0;
+    let mut prototype = ObjData {
+        item_number: 0,
+        name: Rc::from("training sword"),
+        short_description: Rc::from("a training sword"),
+        ..ObjData::default()
+    };
+    prototype.set_in_room(NOWHERE);
+    prototype.set_obj_type(ItemType::Weapon);
+    prototype.set_obj_wear(WearFlags::TAKE);
+    prototype.set_obj_weight(1);
+    prototype.set_obj_cost(70);
+    world.db.obj_proto.push(prototype);
+    world.db.obj_index.push(IndexData {
+        vnum: 1000,
+        number: 1,
+        func: None,
+    });
+    world.db.shop_index[0].producing = vec![0];
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+
+    let listing = world.command("list");
+    assert!(
+        listing.contains("Unlimited") && listing.contains("a training sword"),
+        "{listing:?}"
+    );
+    let output = world.command("buy 3 sword");
+    assert!(
+        output.contains("You now have a training sword (x 3)."),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 290);
+    assert_eq!(world.chars.get(keeper).get_gold(), 310);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 3);
+    assert_eq!(world.chars.get(keeper).carrying, vec![stock[0]]);
+    assert_eq!(world.db.obj_index[0].number, 4);
+    assert!(world
+        .chars
+        .get(world.player)
+        .carrying
+        .iter()
+        .all(|&id| id != stock[0] && world.objs.get(id).carried_by == Some(world.player)));
+
+    let output = world.command("sell sword");
+    assert!(output.contains("You get 35 coins"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), 325);
+    assert_eq!(world.chars.get(keeper).get_gold(), 275);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 2);
+    assert_eq!(world.chars.get(keeper).carrying, vec![stock[0]]);
+    assert_eq!(world.db.obj_index[0].number, 3);
+
+    let altered = world.chars.get(world.player).carrying[0];
+    world.objs.get_mut(altered).set_obj_cost(90);
+    let output = world.command("sell sword");
+    assert!(output.contains("You get 45 coins"), "{output:?}");
+    assert_eq!(world.objs.get(altered).carried_by, Some(keeper));
+    assert_eq!(world.chars.get(world.player).get_gold(), 370);
+    assert_eq!(world.chars.get(keeper).get_gold(), 230);
+    assert_eq!(world.db.obj_index[0].number, 3);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    let listing = world.command("list");
+    let rows: Vec<_> = listing
+        .lines()
+        .filter(|line| line.contains("a training sword"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{listing:?}");
+    assert!(rows[0].contains("Unlimited"), "{listing:?}");
+    assert_eq!(rows[1].split_whitespace().last(), Some("90"), "{listing:?}");
+    let output = world.command("buy #2");
+    assert!(
+        output.contains("You now have a training sword"),
+        "{output:?}"
+    );
+    assert_eq!(world.objs.get(altered).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_gold(), 280);
+    assert_eq!(world.chars.get(keeper).get_gold(), 320);
+    assert_eq!(world.chars.get(keeper).carrying, vec![stock[0]]);
+    assert_eq!(world.db.obj_index[0].number, 3);
+}
+
+#[test]
+fn shop_deposits_excess_purchase_proceeds_only_when_banking_enabled() {
+    for (uses_bank, starting_cash, expected_cash, expected_bank) in [
+        (true, 14_930, 15_000, 100),
+        (true, 14_950, 15_000, 120),
+        (false, 14_950, 15_020, 100),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        world.chars.get_mut(keeper).set_gold(starting_cash);
+        world.db.shop_index[0].bank_account = 100;
+        if uses_bank {
+            world.db.shop_index[0].bitvector |= crate::shops::WILL_BANK_MONEY;
+        }
+        let output = world.command("buy sword");
+        assert!(
+            output.contains("You now have a training sword"),
+            "{output:?}"
+        );
+        assert_eq!(world.chars.get(world.player).get_gold(), 430);
+        assert_eq!(world.chars.get(keeper).get_gold(), expected_cash);
+        assert_eq!(world.db.shop_index[0].bank_account, expected_bank);
+        assert_eq!(expected_cash + expected_bank, starting_cash + 170);
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn shop_sale_uses_bank_funds_only_when_total_covers_price() {
+    for (bank, succeeds) in [(30, true), (24, false)] {
+        let (mut world, keeper, _) = shop_world_with_two_swords();
+        world.db.shop_index[0].type_ = vec![
+            crate::shops::ShopBuyData {
+                type_: ItemType::Weapon as i32,
+                keywords: Rc::from(""),
+            },
+            crate::shops::ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        world.command("buy sword");
+        let item = world.chars.get(world.player).carrying[0];
+        world.chars.get_mut(keeper).set_gold(10);
+        world.db.shop_index[0].bank_account = bank;
+
+        let output = world.command("sell sword");
+        if succeeds {
+            assert!(output.contains("You get 35 coins"), "{output:?}");
+            assert_eq!(world.objs.get(item).carried_by, Some(keeper));
+            assert_eq!(world.chars.get(world.player).get_gold(), 465);
+            assert_eq!(world.chars.get(keeper).get_gold(), 5);
+            assert_eq!(world.db.shop_index[0].bank_account, 0);
+        } else {
+            assert!(output.contains("no cash"), "{output:?}");
+            assert_eq!(world.objs.get(item).carried_by, Some(world.player));
+            assert_eq!(world.chars.get(world.player).get_gold(), 430);
+            assert_eq!(world.chars.get(keeper).get_gold(), 10);
+            assert_eq!(world.db.shop_index[0].bank_account, bank);
+        }
+    }
+}
+
+#[test]
+fn shop_with_no_matching_trade_rules_rejects_sales_safely() {
+    for rules in [
+        vec![],
+        vec![crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        }],
+        vec![crate::shops::ShopBuyData {
+            type_: ItemType::Armor as i32,
+            keywords: Rc::from(""),
+        }],
+    ] {
+        let (mut world, keeper, _) = shop_world_with_two_swords();
+        world.command("buy sword");
+        let sword = world.chars.get(world.player).carrying[0];
+        world.db.shop_index[0].type_ = rules;
+        for command in ["value sword", "sell sword"] {
+            let output = world.command(command);
+            assert!(output.contains("not buying"), "{command}: {output:?}");
+            assert_eq!(world.objs.get(sword).carried_by, Some(world.player));
+            assert_eq!(world.chars.get(world.player).get_gold(), 430);
+            assert_eq!(world.chars.get(keeper).get_gold(), 170);
+            assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+        }
+    }
+}
+
+#[test]
+fn shop_refuses_worthless_unsellable_and_depleted_items() {
+    for (item_type, cost, no_sell, refusal) in [
+        (ItemType::Weapon, 0, false, "that thing is worthless"),
+        (ItemType::Weapon, -1, false, "that thing is worthless"),
+        (ItemType::Weapon, 70, true, "not buying"),
+        (
+            ItemType::Wand,
+            70,
+            false,
+            crate::shops::MSG_NO_USED_WANDSTAFF,
+        ),
+        (
+            ItemType::Staff,
+            70,
+            false,
+            crate::shops::MSG_NO_USED_WANDSTAFF,
+        ),
+    ] {
+        let (mut world, keeper, _) = shop_world_with_two_swords();
+        world.command("buy sword");
+        let item = world.chars.get(world.player).carrying[0];
+        let item_data = world.objs.get_mut(item);
+        item_data.set_obj_type(item_type);
+        item_data.set_obj_cost(cost);
+        item_data.set_obj_val(2, 0);
+        if no_sell {
+            item_data.set_obj_extra_bit(ExtraFlags::NOSELL);
+        }
+        world.db.shop_index[0].type_ = vec![
+            crate::shops::ShopBuyData {
+                type_: item_type as i32,
+                keywords: Rc::from(""),
+            },
+            crate::shops::ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        for command in ["value sword", "sell sword"] {
+            let output = world.command(command);
+            assert!(output.contains(refusal), "{command}: {output:?}");
+            assert_eq!(world.objs.get(item).carried_by, Some(world.player));
+            assert_eq!(world.chars.get(world.player).get_gold(), 430);
+            assert_eq!(world.chars.get(keeper).get_gold(), 170);
+            assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+        }
+    }
+}
+
+#[test]
+fn shop_values_and_buys_the_numbered_inventory_item() {
+    let (mut world, keeper, _) = shop_world_with_two_swords();
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    world.command("buy 2 sword");
+    let first = world.chars.get(world.player).carrying[0];
+    let second = world.chars.get(world.player).carrying[1];
+    world.objs.get_mut(second).set_obj_cost(120);
+    let quote = world.command("value 2.sword");
+    assert!(quote.contains("I'll give you 60 gold coins"), "{quote:?}");
+    assert_eq!(world.objs.get(first).carried_by, Some(world.player));
+    assert_eq!(world.objs.get(second).carried_by, Some(world.player));
+    let output = world.command("sell 2.sword");
+    assert!(output.contains("You get 60 coins"), "{output:?}");
+    assert!(
+        output.contains("The shopkeeper now has a sword."),
+        "{output:?}"
+    );
+    assert_eq!(world.objs.get(first).carried_by, Some(world.player));
+    assert_eq!(world.objs.get(second).carried_by, Some(keeper));
+    assert_eq!(world.chars.get(world.player).get_gold(), 420);
+    assert_eq!(world.chars.get(keeper).get_gold(), 180);
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+}
+
+#[test]
+fn shop_trade_keywords_control_valuation_and_sale() {
+    for (name, magical, accepted) in [
+        ("training sword", false, false),
+        ("training sword", true, true),
+        ("training axe", false, true),
+        ("training mace", true, false),
+    ] {
+        let (mut world, keeper, _) = shop_world_with_two_swords();
+        world.command("buy sword");
+        let item = world.chars.get(world.player).carrying[0];
+        world.objs.get_mut(item).name = Rc::from(name);
+        if magical {
+            world
+                .objs
+                .get_mut(item)
+                .set_obj_extra_bit(ExtraFlags::MAGIC);
+        }
+        world.db.shop_index[0].type_ = vec![
+            crate::shops::ShopBuyData {
+                type_: ItemType::Weapon as i32,
+                keywords: Rc::from("(sword & magic) | axe"),
+            },
+            crate::shops::ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        let quote = world.command("value training");
+        assert!(
+            quote.contains(if accepted {
+                "I'll give you 35 gold coins"
+            } else {
+                "not buying"
+            }),
+            "{name}: {quote:?}"
+        );
+        assert_eq!(world.objs.get(item).carried_by, Some(world.player));
+        assert_eq!(world.chars.get(world.player).get_gold(), 430);
+        assert_eq!(world.chars.get(keeper).get_gold(), 170);
+        let output = world.command("sell training");
+        assert!(
+            output.contains(if accepted {
+                "You get 35 coins"
+            } else {
+                "not buying"
+            }),
+            "{name}: {output:?}"
+        );
+        assert_eq!(
+            world.objs.get(item).carried_by,
+            Some(if accepted { keeper } else { world.player })
+        );
+        assert_eq!(
+            world.chars.get(world.player).get_gold(),
+            if accepted { 465 } else { 430 }
+        );
+        assert_eq!(
+            world.chars.get(keeper).get_gold(),
+            if accepted { 135 } else { 170 }
+        );
+    }
+}
+
+#[test]
+fn shop_buys_only_items_player_has_when_sale_quantity_exceeds_inventory() {
+    let (mut world, keeper, swords) = shop_world_with_two_swords();
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    world.command("buy 2 sword");
+    assert_eq!(world.chars.get(world.player).get_gold(), 360);
+    let output = world.command("sell 3 sword");
+    assert!(output.contains("You only have 2 of those."), "{output:?}");
+    assert!(output.contains("You get 70 coins"), "{output:?}");
+    assert!(
+        output.contains("The shopkeeper now has a sword (x 2)."),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    for id in swords {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn shop_can_buy_low_value_items_for_zero_coins() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    world.command("buy 2 sword");
+    assert_eq!(world.chars.get(world.player).get_gold(), 360);
+    for &id in &stock {
+        world.objs.get_mut(id).set_obj_cost(1);
+    }
+    world.chars.get_mut(keeper).set_gold(0);
+    let quote = world.command("value sword");
+    assert!(quote.contains("I'll give you 0 gold coins"), "{quote:?}");
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 2);
+    let output = world.command("sell 2 sword");
+    assert!(output.contains("You get 0 coins"), "{output:?}");
+    assert!(
+        output.contains("The shopkeeper now has a sword (x 2)"),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 360);
+    assert_eq!(world.chars.get(keeper).get_gold(), 0);
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    for id in stock {
+        assert_eq!(world.objs.get(id).carried_by, Some(keeper));
+    }
+}
+
+#[test]
+fn shop_prices_reflect_charisma_and_cap_buyback_at_purchase_price() {
+    for (keeper_cha, player_cha, sell_factor, purchase_price, sale_price) in [
+        (15, 15, 0.5, 700, 350),
+        (15, 8, 1.0, 770, 630),
+        (8, 15, 1.0, 630, 630),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        world.chars.get_mut(world.player).set_cha(player_cha);
+        world.chars.get_mut(world.player).set_gold(2_000);
+        world.chars.get_mut(keeper).set_cha(keeper_cha);
+        world.chars.get_mut(keeper).set_gold(1_000);
+        world.db.shop_index[0].profit_sell = sell_factor;
+        world.db.shop_index[0].type_ = vec![
+            crate::shops::ShopBuyData {
+                type_: ItemType::Weapon as i32,
+                keywords: Rc::from(""),
+            },
+            crate::shops::ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        for id in stock {
+            world.objs.get_mut(id).set_obj_cost(700);
+        }
+        let listing = world.command("list");
+        let listed = listing
+            .lines()
+            .find(|line| line.contains("a training sword"))
+            .expect("sword listing");
+        assert_eq!(
+            listed
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<i32>()
+                .unwrap(),
+            purchase_price
+        );
+        let output = world.command("buy sword");
+        assert!(
+            output.contains(&format!("That will be {purchase_price} coins")),
+            "{output:?}"
+        );
+        let item = world.chars.get(world.player).carrying[0];
+        assert_eq!(
+            world.chars.get(world.player).get_gold(),
+            2_000 - purchase_price
+        );
+        assert_eq!(world.chars.get(keeper).get_gold(), 1_000 + purchase_price);
+        let output = world.command("value sword");
+        assert!(
+            output.contains(&format!("I'll give you {sale_price} gold coins")),
+            "{output:?}"
+        );
+        let output = world.command("sell sword");
+        assert!(
+            output.contains(&format!("You get {sale_price} coins")),
+            "{output:?}"
+        );
+        assert_eq!(world.objs.get(item).carried_by, Some(keeper));
+        assert_eq!(
+            world.chars.get(world.player).get_gold(),
+            2_000 - purchase_price + sale_price
+        );
+        assert_eq!(
+            world.chars.get(keeper).get_gold(),
+            1_000 + purchase_price - sale_price
+        );
+        assert!(sale_price <= purchase_price);
+    }
+}
+
+#[test]
+fn shop_valuation_respects_trade_rules_and_matches_sale_price() {
+    let (mut world, keeper, _) = shop_world_with_two_swords();
+    world.command("buy sword");
+    let item = world.chars.get(world.player).carrying[0];
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Armor as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+
+    let rejected = world.command("value sword");
+    assert!(rejected.contains("not buying"), "{rejected:?}");
+    world.db.shop_index[0].type_[0].type_ = ItemType::Weapon as i32;
+    let quote = world.command("value sword");
+    assert!(
+        quote.contains("I'll give you 35 gold coins for that!"),
+        "{quote:?}"
+    );
+    assert_eq!(world.objs.get(item).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    assert_eq!(world.chars.get(keeper).get_gold(), 170);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+
+    world.command("sell sword");
+    assert_eq!(world.objs.get(item).carried_by, Some(keeper));
+    assert_eq!(world.chars.get(world.player).get_gold(), 465);
+    assert_eq!(world.chars.get(keeper).get_gold(), 135);
+}
+
+#[test]
+fn selling_an_accepted_item_transfers_it_and_its_value() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Weapon as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    world.command("buy sword");
+    assert_eq!(world.chars.get(world.player).get_gold(), 430);
+    let sold = *world
+        .chars
+        .get(world.player)
+        .carrying
+        .first()
+        .expect("purchased sword");
+    assert!(stock.contains(&sold));
+
+    let output = world.command("sell sword");
+
+    assert!(
+        output.contains("The shopkeeper now has a sword."),
+        "{output:?}"
+    );
+    assert_eq!(world.chars.get(world.player).get_gold(), 465);
+    assert_eq!(world.chars.get(keeper).get_gold(), 135);
+    assert!(world.chars.get(world.player).carrying.is_empty());
+    assert_eq!(world.chars.get(world.player).is_carrying_n(), 0);
+    assert_eq!(world.chars.get(keeper).is_carrying_n(), 2);
+    assert!(world.chars.get(keeper).carrying.contains(&sold));
+    assert_eq!(world.objs.get(sold).carried_by, Some(keeper));
+}
+
+#[test]
+fn shop_rejects_unlisted_item_type_without_changing_stock_or_gold() {
+    let (mut world, keeper, stock) = shop_world_with_two_swords();
+    world.db.shop_index[0].type_ = vec![
+        crate::shops::ShopBuyData {
+            type_: ItemType::Armor as i32,
+            keywords: Rc::from(""),
+        },
+        crate::shops::ShopBuyData {
+            type_: NOTHING as i32,
+            keywords: Rc::from(""),
+        },
+    ];
+    world.command("buy sword");
+    let item = *world
+        .chars
+        .get(world.player)
+        .carrying
+        .first()
+        .expect("purchased sword");
+    let player_gold = world.chars.get(world.player).get_gold();
+    let keeper_gold = world.chars.get(keeper).get_gold();
+    let keeper_stock = world.chars.get(keeper).carrying.clone();
+
+    let output = world.command("sell sword");
+
+    assert!(output.contains("not buying"), "{output:?}");
+    assert_eq!(world.chars.get(world.player).get_gold(), player_gold);
+    assert_eq!(world.chars.get(keeper).get_gold(), keeper_gold);
+    assert_eq!(world.chars.get(world.player).carrying, vec![item]);
+    assert_eq!(world.objs.get(item).carried_by, Some(world.player));
+    assert_eq!(world.chars.get(keeper).carrying, keeper_stock);
+    assert_eq!(
+        stock
+            .iter()
+            .filter(|&&id| world.objs.get(id).carried_by == Some(keeper))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn shop_hours_control_purchases_at_opening_and_closing_boundaries() {
+    for (hour, expected_message, open) in [
+        (7, "Come back later!", false),
+        (8, "You now have a training sword", true),
+        (12, "You now have a training sword", true),
+        (13, "Sorry, we have closed, but come back later.", false),
+        (15, "You now have a training sword", true),
+        (18, "You now have a training sword", true),
+        (19, "Sorry, come back tomorrow.", false),
+    ] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        let shop = &mut world.db.shop_index[0];
+        shop.open1 = 8;
+        shop.close1 = 12;
+        shop.open2 = 15;
+        shop.close2 = 18;
+        world.db.time_info.hours = hour;
+
+        let output = world.command("buy sword");
+
+        assert!(output.contains(expected_message), "hour {hour}: {output:?}");
+        assert_eq!(
+            world.chars.get(world.player).get_gold(),
+            if open { 430 } else { 500 },
+            "hour {hour}"
+        );
+        assert_eq!(
+            world.chars.get(keeper).get_gold(),
+            if open { 170 } else { 100 },
+            "hour {hour}"
+        );
+        assert_eq!(
+            world.chars.get(world.player).is_carrying_n(),
+            if open { 1 } else { 0 }
+        );
+        assert_eq!(
+            world.chars.get(keeper).is_carrying_n(),
+            if open { 1 } else { 2 }
+        );
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+                .count(),
+            if open { 1 } else { 0 }
+        );
+    }
+}
+
 #[test]
 fn peaceful_room_prevents_an_attack() {
     let mut world = TestWorld::new();
@@ -3620,6 +6310,41 @@ fn locked_door_requires_key_and_updates_both_sides() {
 }
 
 #[test]
+fn numbered_item_names_select_the_matching_room_and_inventory_objects() {
+    let mut world = TestWorld::new();
+    let mut iron_key = ObjData {
+        item_number: -1,
+        name: Rc::from("iron key"),
+        short_description: Rc::from("an iron key"),
+        ..ObjData::default()
+    };
+    iron_key.set_obj_type(ItemType::Key);
+    iron_key.set_obj_wear(WearFlags::TAKE);
+    iron_key.set_obj_weight(2);
+    let iron_key = world.objs.push(iron_key);
+    world.db.obj_to_room(world.objs.get_mut(iron_key), 0);
+    let output = world.command("get 2.key");
+    assert!(output.contains("You get an iron key"), "{output:?}");
+    assert_eq!(world.objs.get(iron_key).carried_by, Some(world.player));
+    assert_eq!(world.objs.get(world.key).in_room(), 0);
+    let output = world.command("get key");
+    assert!(output.contains("You get a brass key"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).carried_by, Some(world.player));
+    let output = world.command("drop 2.key");
+    assert!(output.contains("You drop a brass key"), "{output:?}");
+    assert_eq!(world.objs.get(world.key).in_room(), 0);
+    assert_eq!(world.objs.get(world.key).carried_by, None);
+    assert_eq!(world.objs.get(iron_key).carried_by, Some(world.player));
+    assert_eq!(
+        (
+            world.chars.get(world.player).is_carrying_n(),
+            world.chars.get(world.player).is_carrying_w()
+        ),
+        (1, 2)
+    );
+}
+
+#[test]
 fn get_move_and_drop_transfer_the_key() {
     let mut world = TestWorld::new();
     let output = world.command("get key");
@@ -3837,6 +6562,16 @@ fn occupied_equipment_slot_moves_restored_item_to_inventory() {
 }
 
 #[test]
+fn saved_weapon_in_hold_slot_restores_only_for_warriors() {
+    run_isolated_rent_test("held_weapon_class");
+}
+
+#[test]
+fn class_restricted_saved_equipment_restores_to_inventory() {
+    run_isolated_rent_test("class_restricted_equipment");
+}
+
+#[test]
 fn item_that_no_longer_fits_is_restored_to_inventory() {
     run_isolated_rent_test("changed_wear_flags");
 }
@@ -3852,6 +6587,11 @@ fn identical_inventory_items_keep_distinct_saved_properties() {
 }
 
 #[test]
+fn shop_sale_stops_at_requested_quantity_or_keeper_funds() {
+    run_isolated_rent_test("shop_sale_limits");
+}
+
+#[test]
 fn idle_player_is_saved_and_moved_to_void_after_combat_cleanup() {
     run_isolated_rent_test("idle_void");
 }
@@ -3864,6 +6604,33 @@ fn database_cleanup_handles_mobile_prototype_effects() {
 #[test]
 fn missing_rent_file_leaves_player_unchanged() {
     run_isolated_rent_test("missing");
+}
+
+#[test]
+fn world_line_reader_skips_blank_and_comment_lines_and_reports_eof() {
+    let (_temp, mut file) = TempPlayerFile::new();
+    write!(file, "* comment\n\n\r\nentry\n* trailing comment\n").unwrap();
+    file.rewind().unwrap();
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    assert_eq!(crate::util::get_line(&mut reader, &mut line), 4);
+    assert_eq!(line, "entry");
+    assert_eq!(crate::util::get_line(&mut reader, &mut line), 0);
+    assert_eq!(line, "entry");
+    assert_eq!(crate::util::get_line(&mut reader, &mut line), 0);
+}
+
+#[test]
+fn world_string_reader_preserves_multiline_and_empty_strings() {
+    let (_temp, mut file) = TempPlayerFile::new();
+    write!(file, "first line\nsecond line~\n~\n").unwrap();
+    file.rewind().unwrap();
+    let mut reader = BufReader::new(file);
+    assert_eq!(
+        crate::db::fread_string(&mut reader, "fixture"),
+        "first line\nsecond line"
+    );
+    assert_eq!(crate::db::fread_string(&mut reader, "fixture"), "");
 }
 
 #[test]
@@ -3982,6 +6749,59 @@ fn register_rent_prototypes(world: &mut TestWorld) -> ObjId {
     ring
 }
 
+#[inline(never)]
+fn check_shop_sale_limits() {
+    for limited_funds in [false, true] {
+        let (mut world, keeper, stock) = shop_world_with_two_swords();
+        world.db.shop_index[0].type_ = vec![
+            crate::shops::ShopBuyData {
+                type_: ItemType::Weapon as i32,
+                keywords: Rc::from(""),
+            },
+            crate::shops::ShopBuyData {
+                type_: NOTHING as i32,
+                keywords: Rc::from(""),
+            },
+        ];
+        world.command("buy 2 sword");
+        assert_eq!(world.chars.get(world.player).is_carrying_n(), 2);
+        if limited_funds {
+            world.chars.get_mut(keeper).set_gold(35);
+        }
+
+        let output = world.command(if limited_funds {
+            "sell 2 sword"
+        } else {
+            "sell sword"
+        });
+
+        if limited_funds {
+            assert!(output.contains("I can only afford to buy 1"), "{output:?}");
+        }
+        assert_eq!(world.chars.get(world.player).get_gold(), 395);
+        assert_eq!(
+            world.chars.get(keeper).get_gold(),
+            if limited_funds { 0 } else { 205 }
+        );
+        assert_eq!(world.chars.get(world.player).is_carrying_n(), 1);
+        assert_eq!(world.chars.get(keeper).is_carrying_n(), 1);
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(world.player))
+                .count(),
+            1
+        );
+        assert_eq!(
+            stock
+                .iter()
+                .filter(|&&id| world.objs.get(id).carried_by == Some(keeper))
+                .count(),
+            1
+        );
+    }
+}
+
 #[test]
 #[ignore = "invoked only by the isolated parent scenario"]
 fn isolated_inventory_worker() {
@@ -3998,6 +6818,16 @@ fn isolated_inventory_worker() {
         fs::read(path.join(".mud-r-rent-test")).unwrap(),
         b"isolated fixture"
     );
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("shop_sale_limits") {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_shop_sale_limits)
+            .expect("start shop sale worker")
+            .join()
+            .expect("shop sale worker failed");
+        return;
+    }
 
     if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("idle_void") {
         let mut world = TestWorld::new();
@@ -4151,6 +6981,80 @@ fn isolated_inventory_worker() {
         return;
     }
 
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("held_weapon_class") {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                for (class, equipped) in [(Class::Warrior, true), (Class::MagicUser, false)] {
+                    let mut original = TestWorld::new();
+                    let weapon = register_rent_prototypes(&mut original);
+                    original.objs.get_mut(weapon).set_obj_type(ItemType::Weapon);
+                    original
+                        .objs
+                        .get_mut(weapon)
+                        .set_obj_wear(WearFlags::TAKE | WearFlags::WIELD);
+                    original.db.obj_from_room(original.objs.get_mut(weapon));
+                    original.objs.get_mut(weapon).set_in_room(NOWHERE);
+                    crate::handler::equip_char(
+                        &mut original.game.descriptors,
+                        &mut original.chars,
+                        &mut original.db,
+                        &mut original.objs,
+                        original.player,
+                        weapon,
+                        WEAR_HOLD,
+                    );
+                    assert_eq!(
+                        original.chars.get(original.player).get_eq(WEAR_HOLD),
+                        Some(weapon)
+                    );
+                    crash_crashsave(
+                        &mut original.chars,
+                        &mut original.db,
+                        &mut original.objs,
+                        original.player,
+                    );
+                    drop(original);
+
+                    let mut restored = TestWorld::new();
+                    register_rent_prototypes(&mut restored);
+                    restored.db.obj_proto[1].set_obj_type(ItemType::Weapon);
+                    restored.db.obj_proto[1].set_obj_wear(WearFlags::TAKE | WearFlags::WIELD);
+                    restored.chars.get_mut(restored.player).set_class(class);
+                    assert_eq!(
+                        crash_load(
+                            &mut restored.game,
+                            &mut restored.chars,
+                            &mut restored.db,
+                            &mut restored.texts,
+                            &mut restored.objs,
+                            restored.player
+                        ),
+                        1
+                    );
+                    let player = restored.chars.get(restored.player);
+                    if equipped {
+                        let item = player
+                            .get_eq(WEAR_HOLD)
+                            .expect("warrior holds restored weapon");
+                        assert_eq!(restored.objs.get(item).worn_by, Some(restored.player));
+                        assert!(player.carrying.is_empty());
+                    } else {
+                        assert!(player.get_eq(WEAR_HOLD).is_none());
+                        assert_eq!(player.carrying.len(), 1);
+                        assert_eq!(
+                            restored.objs.get(player.carrying[0]).carried_by,
+                            Some(restored.player)
+                        );
+                    }
+                }
+            })
+            .expect("start held weapon worker")
+            .join()
+            .expect("held weapon worker failed");
+        return;
+    }
+
     if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("missing") {
         let rent_file = path.join("plrobjs/A-E/alice.objs");
         assert!(!rent_file.exists());
@@ -4283,6 +7187,12 @@ fn isolated_inventory_worker() {
     let worn_slot = (0..NUM_WEARS)
         .find(|&slot| original.chars.get(original.player).get_eq(slot) == Some(ring))
         .expect("ring was equipped");
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("class_restricted_equipment") {
+        original
+            .objs
+            .get_mut(ring)
+            .set_obj_extra_bit(ExtraFlags::ANTI_MAGIC_USER);
+    }
     crash_crashsave(
         &mut original.chars,
         &mut original.db,
@@ -4353,6 +7263,42 @@ fn isolated_inventory_worker() {
             .carrying
             .iter()
             .any(|&id| world.objs.get(id).name.as_ref() == "brass key"));
+        assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (2, 2));
+        return;
+    }
+
+    if std::env::var("MUD_R_TEST_MODE").as_deref() == Ok("class_restricted_equipment") {
+        let mut world = TestWorld::new();
+        register_rent_prototypes(&mut world);
+        world
+            .chars
+            .get_mut(world.player)
+            .set_class(Class::MagicUser);
+        assert_eq!(
+            crash_load(
+                &mut world.game,
+                &mut world.chars,
+                &mut world.db,
+                &mut world.texts,
+                &mut world.objs,
+                world.player
+            ),
+            1
+        );
+        let player = world.chars.get(world.player);
+        assert!(player.get_eq(worn_slot).is_none());
+        assert_eq!(player.carrying.len(), 2);
+        let ring = *player
+            .carrying
+            .iter()
+            .find(|&&id| world.objs.get(id).name.as_ref() == "silver ring")
+            .expect("restricted ring restored to inventory");
+        assert!(world
+            .objs
+            .get(ring)
+            .obj_flagged(ExtraFlags::ANTI_MAGIC_USER));
+        assert_eq!(world.objs.get(ring).carried_by, Some(world.player));
+        assert_eq!(world.objs.get(ring).worn_by, None);
         assert_eq!((player.is_carrying_n(), player.is_carrying_w()), (2, 2));
         return;
     }

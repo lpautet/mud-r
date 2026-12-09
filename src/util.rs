@@ -693,16 +693,16 @@ impl CharData {
         }
     }
     pub fn is_magic_user(&self) -> bool {
-        self.is_npc() && self.get_class() == Class::MagicUser
+        !self.is_npc() && self.get_class() == Class::MagicUser
     }
     pub fn is_cleric(&self) -> bool {
-        self.is_npc() && self.get_class() == Class::Cleric
+        !self.is_npc() && self.get_class() == Class::Cleric
     }
     pub fn is_thief(&self) -> bool {
-        self.is_npc() && self.get_class() == Class::Thief
+        !self.is_npc() && self.get_class() == Class::Thief
     }
     pub fn is_warrior(&self) -> bool {
-        self.is_npc() && self.get_class() == Class::Warrior
+        !self.is_npc() && self.get_class() == Class::Warrior
     }
     pub fn get_eq(&self, pos: usize) -> Option<ObjId> {
         self.equipment[pos]
@@ -1736,11 +1736,10 @@ pub fn get_line(reader: &mut BufReader<File>, buf: &mut String) -> i32 {
 
     loop {
         temp.clear();
-        let r = reader.read_line(&mut temp);
-        if r.is_err() {
-            return 0;
+        match reader.read_line(&mut temp) {
+            Ok(0) | Err(_) => return 0,
+            Ok(_) => {}
         }
-        temp = temp.trim_end().to_string();
         lines += 1;
         if temp.starts_with('*') || temp.starts_with('\n') || temp.starts_with('\r') {
             continue;
